@@ -59,7 +59,7 @@ export interface IncomingItem {
 
 export const SupplyEntryPage: React.FC = () => {
   const { user } = useAuth();
-  const { triggerSync } = useNetwork();
+  const { isOnline, triggerSync, refreshPendingCount } = useNetwork();
 
   const [barcode, setBarcode] = useState("");
   const [medicineName, setMedicineName] = useState("");
@@ -263,20 +263,26 @@ export const SupplyEntryPage: React.FC = () => {
         codigo_barras: item.barcode,
       }));
 
-      // 1. Guardar en Dexie y Supabase Inventario
+      // 1. Guardar en Dexie y Supabase Inventario (o encolar si está offline)
       await inventarioRepository.addEntries(entries);
+      await refreshPendingCount();
 
-      // 2. Disparar sincronización
-      triggerSync().catch(() => {});
+      // 2. Disparar sincronización solo si hay conexión
+      if (isOnline) {
+        triggerSync().catch(() => {});
+      }
 
       const totalPiezas = incomingItems.reduce((acc, i) => acc + i.quantity, 0);
       toast.success(
-        `Se registraron ${totalPiezas} piezas en el inventario de ${assignedClinica?.nombre || "la clínica"}.`,
+        isOnline
+          ? `Se registraron ${totalPiezas} piezas en el inventario de ${assignedClinica?.nombre || "la clínica"}.`
+          : `Se guardaron ${totalPiezas} piezas localmente (modo offline). Se sincronizarán al recuperar conexión.`,
       );
 
       // 3. Limpiar estado y cerrar modal
       setIncomingItems([]);
       setIsConfirmOpen(false);
+      setIsSubmitting(false);
     } catch (err: unknown) {
       const msg =
         err instanceof Error ? err.message : "Error al registrar el inventario";

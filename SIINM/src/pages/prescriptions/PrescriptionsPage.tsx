@@ -140,7 +140,7 @@ const getMedicationGroupKey = (med: {
 
 export const PrescriptionsPage: React.FC = () => {
   const { user } = useAuth();
-  const { triggerSync } = useNetwork();
+  const { isOnline, triggerSync, refreshPendingCount } = useNetwork();
 
   const [recipeFolio, setRecipeFolio] = useState("");
   const [barcodeInput, setBarcodeInput] = useState("");
@@ -410,28 +410,38 @@ export const PrescriptionsPage: React.FC = () => {
         return;
       }
 
-      // 4. Ejecutar actualización descontando las cantidades surtidas
+      // 4. Ejecutar actualización descontando las cantidades surtidas y registrando en Bitácora
       await Promise.all(
         addedItems.map((item) =>
           inventarioRepository.updateStock({
             recordId: item.id,
             quantityDispensed: item.quantity,
             reason: `Receta médica - Folio ${recipeFolio}`,
+            tipoMovimiento: "Salida",
+            folioReceta: recipeFolio.trim(),
           }),
         ),
       );
+      await refreshPendingCount();
 
-      // Disparar sincronización con Supabase en segundo plano si hay conexión
-      triggerSync().catch(() => {});
+      // Disparar sincronización con Supabase en segundo plano solo si hay conexión
+      if (isOnline) {
+        triggerSync().catch(() => {});
+      }
 
       // 5. Refrescar datos de inventario y limpiar formulario
       await loadData();
       setAddedItems([]);
       setRecipeFolio("");
       setBarcodeInput("");
-      toast.success("Receta surtida exitosamente");
+      toast.success(
+        isOnline
+          ? "Receta surtida exitosamente"
+          : "Receta surtida localmente (modo offline). Se sincronizará al recuperar conexión.",
+      );
 
       setIsConfirmOpen(false);
+      setLoading(false);
     } catch (error) {
       console.error(error);
       toast.error(

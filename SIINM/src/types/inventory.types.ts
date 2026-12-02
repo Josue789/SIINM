@@ -38,15 +38,15 @@ export interface Clinica {
   activo: boolean
 }
 
-export type TipoMovimiento = 'Entrada' | 'Salida' | 'Ajuste' | 'Receta'
+export type TipoMovimiento = 'Entrada' | 'Salida' | 'Ajuste'
 
 export interface BitacoraMovement {
   id: number | string
   created_at: string
   id_clinica: number
-  id_inventario: number
+  id_inventario: number | string
   tipo_movimiento: TipoMovimiento
-  folio_receta?: string
+  folio_receta?: string | null
   cantidad: number
   fecha_hora: string
 }

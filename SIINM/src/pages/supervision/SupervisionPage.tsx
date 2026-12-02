@@ -25,6 +25,7 @@ import {
 import type { Clinica, InventarioItem } from "@/types/inventory.types";
 import { inventarioRepository } from "@/db/repositories/inventario.repository";
 import { clinicaRepository } from "@/db/repositories/clinica.repository";
+import { useNetwork } from "@/context/NetworkContext";
 import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
@@ -50,7 +51,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 
-type FilterMode = "todos" | "correctos" | "urgentes" | "criticos";
+type FilterMode = "todos" | "correctos" | "urgentes" | "criticos" | "agotados";
 
 const parseExpirationDate = (expirationDate?: string): number | null => {
   if (!expirationDate || expirationDate === "N/A") return null;
@@ -108,6 +109,7 @@ const getExpiryFilterCategory = (
 };
 
 export const SupervisionPage: React.FC = () => {
+  const { isOnline, triggerSync, refreshPendingCount } = useNetwork();
   const [selectedClinic, setSelectedClinic] = useState<number>(0);
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState<FilterMode>("todos");
@@ -158,6 +160,13 @@ export const SupervisionPage: React.FC = () => {
     loadAllData();
   }, []);
 
+  const outOfStockCount = inventarios.filter((item) => {
+    const clinicMatch =
+      selectedClinic === 0 ||
+      Number(item.id_clinica) === Number(selectedClinic);
+    return clinicMatch && (Number(item.stock) || 0) <= 0;
+  }).length;
+
   const filteredData = inventarios
     .filter((item) => {
       const medName = (item.medicamento || "").toLowerCase();
@@ -176,6 +185,14 @@ export const SupervisionPage: React.FC = () => {
         Number(item.id_clinica) === Number(selectedClinic);
 
       if (!searchMatch || !clinicMatch) return false;
+
+      const stockNum = Number(item.stock) || 0;
+      if (filterMode === "agotados") {
+        return stockNum <= 0;
+      }
+
+      // En las vistas activas (Todos / FEFO) ocultar lotes agotados en 0
+      if (stockNum <= 0) return false;
 
       if (filterMode !== "todos") {
         const category = getExpiryFilterCategory(
@@ -203,37 +220,55 @@ export const SupervisionPage: React.FC = () => {
   );
 
   const saveChanges = async () => {
+    if (!idToEdit || isUpdating) return;
     setIsUpdating(true);
     try {
       await inventarioRepository.updateStock({
         recordId: idToEdit,
-        newStock: stock,
+        newStock: Math.max(0, Number(stock) || 0),
         reason: "Ajuste",
+        tipoMovimiento: "Ajuste",
       });
+      await refreshPendingCount();
+      if (isOnline) {
+        triggerSync().catch(() => {});
+      }
       await fetchClinicsData();
-      toast.success("Stock actualizado exitosamente");
+      toast.success(
+        isOnline
+          ? "Stock actualizado exitosamente"
+          : "Stock actualizado localmente (modo offline). Se sincronizará al recuperar conexión.",
+      );
       setIdToEdit("");
-      setIsUpdating(false);
     } catch {
-      setIsUpdating(false);
       toast.error("Error al actualizar el stock");
+    } finally {
+      setIsUpdating(false);
     }
   };
 
   const deleteMedicine = async () => {
-    if (!medicineToDelete?.id) return;
+    if (!medicineToDelete?.id || isDeleting) return;
     setIsDeleting(true);
     try {
       await inventarioRepository.delete(medicineToDelete.id);
+      await refreshPendingCount();
+      if (isOnline) {
+        triggerSync().catch(() => {});
+      }
       await fetchClinicsData();
-      toast.success("Medicamento eliminado exitosamente");
+      toast.success(
+        isOnline
+          ? "Medicamento eliminado exitosamente"
+          : "Medicamento eliminado localmente (modo offline). Se sincronizará al recuperar conexión.",
+      );
       setMedicineToDelete(null);
       setLoteToVerify("");
       setOpenDialog(false);
-      setIsDeleting(false);
     } catch {
-      setIsDeleting(false);
       toast.error("Error al eliminar el medicamento");
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -320,6 +355,13 @@ export const SupervisionPage: React.FC = () => {
             onClick={() => setFilterMode("criticos")}
           >
             Críticos (&lt; 6 meses)
+          </Button>
+          <Button
+            size="sm"
+            variant={filterMode === "agotados" ? "destructive" : "secondary"}
+            onClick={() => setFilterMode("agotados")}
+          >
+            Agotados ({outOfStockCount})
           </Button>
         </div>
       </Card>
@@ -441,6 +483,8 @@ export const SupervisionPage: React.FC = () => {
                             <X />
                           </Button>
                         </div>
+                      ) : (Number(item.stock) || 0) <= 0 ? (
+                        <Badge variant="destructive">Agotado (0 pzas)</Badge>
                       ) : (
                         item.stock
                       )}

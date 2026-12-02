@@ -226,16 +226,23 @@ class SyncEngine {
         await syncQueueRepository.retryAllFailed()
       }
 
-      // 1. PUSH: Procesar cola de mutaciones
-      const pendingItems = await syncQueueRepository.getPending()
+      // 1. PUSH: Procesar cola de mutaciones (incluyendo cambios que entren durante el ciclo)
+      const attemptedIds = new Set<string>()
+      while (networkWatcher.isOnline) {
+        const pendingItems = (await syncQueueRepository.getPending()).filter(
+          (i) => !attemptedIds.has(i.id)
+        )
+        if (pendingItems.length === 0) break
 
-      for (const item of pendingItems) {
-        const success = await this.pushItem(item)
-        if (success) {
-          await syncQueueRepository.markAsSynced(item.id)
-          pushed++
-        } else {
-          failed++
+        for (const item of pendingItems) {
+          attemptedIds.add(item.id)
+          const success = await this.pushItemWithTimeout(item, 10000)
+          if (success) {
+            await syncQueueRepository.markAsSynced(item.id)
+            pushed++
+          } else {
+            failed++
+          }
         }
       }
 
@@ -253,6 +260,22 @@ class SyncEngine {
     }
 
     return { pushed, failed }
+  }
+
+  private async pushItemWithTimeout(item: SyncQueueItem, timeoutMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<boolean>((resolve) => {
+      timer = setTimeout(async () => {
+        console.warn(`[SyncEngine] Timeout al sincronizar ${item.tableName} (${item.action})`)
+        await syncQueueRepository.markAsFailed(item.id, 'Tiempo de espera agotado al conectar con Supabase')
+        resolve(false)
+      }, timeoutMs)
+    })
+    try {
+      return await Promise.race([this.pushItem(item), timeoutPromise])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   private async pushItem(item: SyncQueueItem): Promise<boolean> {
@@ -342,6 +365,104 @@ class SyncEngine {
 
             await inventarioRepository.deduplicateLocal()
           }
+        } else if (item.tableName === 'Bitacora' || item.tableName === 'bitacora') {
+          const rawPayload = (item.payload || {}) as Record<string, unknown>
+          const lookup = rawPayload._lookup as
+            | { id_clinica?: number; id_medicamento?: number | string; lote?: string }
+            | undefined
+
+          const cleanPayload: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (!k.startsWith('_')) cleanPayload[k] = v
+          }
+
+          // Resolver id_inventario numérico en Supabase si era un UUID temporal creado offline
+          let resolvedInvId: number | string | null =
+            typeof cleanPayload.id_inventario === 'number' ||
+            (cleanPayload.id_inventario !== undefined &&
+              !isNaN(Number(cleanPayload.id_inventario)) &&
+              !String(cleanPayload.id_inventario).includes('-'))
+              ? Number(cleanPayload.id_inventario)
+              : null
+
+          if (resolvedInvId === null && lookup?.id_clinica && lookup?.id_medicamento && lookup?.lote) {
+            const medIdParsed = !isNaN(Number(lookup.id_medicamento))
+              ? Number(lookup.id_medicamento)
+              : lookup.id_medicamento
+            const { data: remoteInv } = await supabase
+              .from('Inventario')
+              .select('id')
+              .eq('id_clinica', Number(lookup.id_clinica))
+              .eq('id_medicamento', medIdParsed)
+              .eq('lote', String(lookup.lote).trim())
+              .maybeSingle()
+
+            if (remoteInv?.id != null) {
+              resolvedInvId = remoteInv.id
+            }
+          }
+
+          if (resolvedInvId === null) {
+            throw new Error(
+              `No se pudo resolver id_inventario en Supabase para bitácora (lote ${lookup?.lote || cleanPayload.id_inventario})`
+            )
+          }
+
+          cleanPayload.id_inventario = resolvedInvId
+          // Normalizar valor del enum Tipo_moviento en Supabase (solo acepta Entrada, Salida, Ajuste)
+          if (cleanPayload.tipo_movimiento === 'Receta') {
+            cleanPayload.tipo_movimiento = 'Salida'
+          }
+
+          // Insertar sin .select() para no requerir política SELECT (RETURNING *) en RLS de Bitacora
+          const tryInsertBitacora = async (
+            table: 'Bitacora' | 'bitacora',
+            body: Record<string, unknown>
+          ) => {
+            return await supabase.from(table).insert(body)
+          }
+
+          const isMissingTable = (err: { code?: string; message?: string } | null) => {
+            if (!err) return false
+            const m = (err.message || '').toLowerCase()
+            return (
+              err.code === '42P01' ||
+              err.code === 'PGRST205' ||
+              m.includes('could not find the table') ||
+              m.includes('does not exist')
+            )
+          }
+
+          const isMissingColumn = (err: { code?: string; message?: string } | null, col: string) => {
+            if (!err) return false
+            const m = (err.message || '').toLowerCase()
+            return (
+              (err.code === '42703' || err.code === 'PGRST204' || m.includes('column')) &&
+              m.includes(col.toLowerCase())
+            )
+          }
+
+          let targetTable: 'Bitacora' | 'bitacora' = 'Bitacora'
+          let { error } = await tryInsertBitacora(targetTable, cleanPayload)
+
+          if (error && isMissingTable(error)) {
+            targetTable = 'bitacora'
+            const retry = await tryInsertBitacora(targetTable, cleanPayload)
+            error = retry.error
+          }
+
+          // Respaldo por si la tabla en Supabase usa solo created_at y no tiene columna fecha_hora
+          if (error && isMissingColumn(error, 'fecha_hora')) {
+            const { fecha_hora: _omit, ...withoutFechaHora } = cleanPayload
+            void _omit
+            const retry = await tryInsertBitacora(targetTable, withoutFechaHora)
+            error = retry.error
+          }
+
+          if (error) {
+            console.error('[SyncEngine] Error en Supabase INSERT Bitacora:', error.message, error)
+            throw error
+          }
         } else {
           const { data, error } = await supabase.from(item.tableName).insert(item.payload).select()
           if (error) {
@@ -372,22 +493,111 @@ class SyncEngine {
           }
         }
       } else if (item.action === 'update') {
-        const { error } = await supabase
-          .from(item.tableName)
-          .update(item.payload)
-          .eq('id', item.recordId)
-        if (error) {
-          console.error('[SyncEngine] Error en Supabase UPDATE:', error.message, error)
-          throw error
+        if (item.tableName === 'Inventario') {
+          const rawPayload = (item.payload || {}) as Record<string, unknown>
+          const lookup = rawPayload._lookup as
+            | { id_clinica?: number; id_medicamento?: number | string; lote?: string }
+            | undefined
+          const cleanPayload: Record<string, unknown> = {}
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (!k.startsWith('_')) cleanPayload[k] = v
+          }
+
+          let targetId: number | string | null =
+            !isNaN(Number(item.recordId)) && !String(item.recordId).includes('-')
+              ? Number(item.recordId)
+              : null
+
+          if (targetId === null && lookup?.id_clinica && lookup?.id_medicamento && lookup?.lote) {
+            const medIdParsed = !isNaN(Number(lookup.id_medicamento))
+              ? Number(lookup.id_medicamento)
+              : lookup.id_medicamento
+            const { data: remoteRecord } = await supabase
+              .from('Inventario')
+              .select('id')
+              .eq('id_clinica', Number(lookup.id_clinica))
+              .eq('id_medicamento', medIdParsed)
+              .eq('lote', String(lookup.lote).trim())
+              .maybeSingle()
+            if (remoteRecord?.id != null) {
+              targetId = remoteRecord.id
+            }
+          }
+
+          if (targetId === null) {
+            throw new Error(
+              `No se encontró registro remoto en Supabase para el lote ${lookup?.lote || item.recordId}`
+            )
+          }
+
+          const { error } = await supabase
+            .from('Inventario')
+            .update(cleanPayload)
+            .eq('id', targetId)
+          if (error) {
+            console.error('[SyncEngine] Error en Supabase UPDATE:', error.message, error)
+            throw error
+          }
+        } else {
+          const { error } = await supabase
+            .from(item.tableName)
+            .update(item.payload)
+            .eq('id', item.recordId)
+          if (error) {
+            console.error('[SyncEngine] Error en Supabase UPDATE:', error.message, error)
+            throw error
+          }
         }
       } else if (item.action === 'delete') {
-        const { error } = await supabase
-          .from(item.tableName)
-          .delete()
-          .eq('id', item.recordId)
-        if (error) {
-          console.error('[SyncEngine] Error en Supabase DELETE:', error.message, error)
-          throw error
+        if (item.tableName === 'Inventario') {
+          const rawPayload = (item.payload || {}) as Record<string, unknown>
+          const lookup = rawPayload._lookup as
+            | { id_clinica?: number; id_medicamento?: number | string; lote?: string }
+            | undefined
+
+          let targetId: number | string | null =
+            !isNaN(Number(item.recordId)) && !String(item.recordId).includes('-')
+              ? Number(item.recordId)
+              : null
+
+          if (targetId === null && lookup?.id_clinica && lookup?.id_medicamento && lookup?.lote) {
+            const medIdParsed = !isNaN(Number(lookup.id_medicamento))
+              ? Number(lookup.id_medicamento)
+              : lookup.id_medicamento
+            const { data: remoteRecord } = await supabase
+              .from('Inventario')
+              .select('id')
+              .eq('id_clinica', Number(lookup.id_clinica))
+              .eq('id_medicamento', medIdParsed)
+              .eq('lote', String(lookup.lote).trim())
+              .maybeSingle()
+            if (remoteRecord?.id != null) {
+              targetId = remoteRecord.id
+            }
+          }
+
+          // Si el registro fue creado offline y nunca existió en Supabase, considerar sincronizado
+          if (targetId === null) {
+            return true
+          }
+
+          const { error } = await supabase
+            .from('Inventario')
+            .delete()
+            .eq('id', targetId)
+          if (error) {
+            console.error('[SyncEngine] Error en Supabase DELETE:', error.message, error)
+            throw error
+          }
+        } else {
+          const { error } = await supabase
+            .from(item.tableName)
+            .delete()
+            .eq('id', item.recordId)
+          if (error) {
+            console.error('[SyncEngine] Error en Supabase DELETE:', error.message, error)
+            throw error
+          }
         }
       }
       return true

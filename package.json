@@ -3,6 +3,8 @@
     "@radix-ui/react-alert-dialog": "^1.2.1",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "date-fns": "^4.4.0",
     "dexie": "^4.4.6",
     "dexie-react-hooks": "^4.4.0",

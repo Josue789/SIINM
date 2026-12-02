@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { supabase } from '@/services/supabase/client'
 import { sha256PureJs } from '@/services/supabase/auth.service'
 import { inventarioRepository } from '@/db/repositories/inventario.repository'
+import { bitacoraRepository } from '@/db/repositories/bitacora.repository'
 import type { InventarioItem } from '@/types/inventory.types'
 
 export interface ExportInventoryItem {
@@ -1262,6 +1263,19 @@ export async function importSyncPackageToSupabase(
             presentacion: (matchedCat?.presentacion as string) || item.presentacion,
             codigo_barras: (matchedCat?.codigo_barras as string) || item.codigo_barras,
           })
+
+          const deltaStock =
+            mode === 'accumulate'
+              ? Math.max(0, Number(item.stock))
+              : Math.abs(finalStock - Number(existingRemote.stock))
+
+          await bitacoraRepository.recordMovement({
+            id_clinica: resolvedClinicId,
+            id_inventario: existingRemote.id,
+            tipo_movimiento: mode === 'accumulate' ? 'Entrada' : 'Ajuste',
+            cantidad: deltaStock,
+            fecha_hora: nowIso,
+          })
         }
       } else {
         const insertPayload = {
@@ -1303,6 +1317,14 @@ export async function importSyncPackageToSupabase(
               clave_ssa: (matchedCat?.clave_ssa as string) || item.clave_ssa,
               presentacion: (matchedCat?.presentacion as string) || item.presentacion,
               codigo_barras: (matchedCat?.codigo_barras as string) || item.codigo_barras,
+            })
+
+            await bitacoraRepository.recordMovement({
+              id_clinica: resolvedClinicId,
+              id_inventario: newRemoteId,
+              tipo_movimiento: 'Entrada',
+              cantidad: insertPayload.stock,
+              fecha_hora: nowIso,
             })
           }
         }

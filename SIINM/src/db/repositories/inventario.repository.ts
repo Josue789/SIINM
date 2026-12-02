@@ -1,7 +1,8 @@
 import { db } from '../index'
 import { supabase } from '@/services/supabase/client'
 import { syncQueueRepository } from './syncQueue.repository'
-import type { InventarioItem } from '@/types/inventory.types'
+import { bitacoraRepository } from './bitacora.repository'
+import type { InventarioItem, TipoMovimiento } from '@/types/inventory.types'
 import { v4 as uuidv4 } from 'uuid'
 
 export interface AddInventarioEntryDTO {
@@ -167,7 +168,7 @@ export const inventarioRepository = {
         })
       }
 
-      // 4. Guardar o actualizar en Supabase (tabla 'Inventario')
+      // 4. Encolar para sincronización asíncrona con Supabase (Offline-First sin bloquear la UI)
       const payload: Record<string, unknown> = {
         id_clinica: Number(entry.id_clinica),
         id_medicamento: medIdParsed,
@@ -177,86 +178,21 @@ export const inventarioRepository = {
         update_date: now,
       }
 
-      try {
-        // Verificar si ya existe en Supabase para acumular stock
-        const { data: existingRemote, error: fetchErr } = await supabase
-          .from('Inventario')
-          .select('id, stock')
-          .eq('id_clinica', entry.id_clinica)
-          .eq('id_medicamento', medIdParsed)
-          .eq('lote', loteTrimmed)
-          .maybeSingle()
+      await syncQueueRepository.enqueue('Inventario', 'insert', localRecordId, payload)
 
-        if (!fetchErr && existingRemote) {
-          const newRemoteStock = Number(existingRemote.stock) + stockNum
-          const updatePayload = {
-            stock: newRemoteStock,
-            update_date: now,
-            fecha_caducidad: entry.fecha_caducidad,
-          }
-          const { error: updateErr } = await supabase
-            .from('Inventario')
-            .update(updatePayload)
-            .eq('id', existingRemote.id)
-
-          if (updateErr) {
-            console.warn('[inventarioRepository] Error al actualizar en Supabase, encolando offline:', updateErr.message)
-            await syncQueueRepository.enqueue('Inventario', 'update', String(existingRemote.id), updatePayload)
-          } else {
-            // Si el registro local tenía ID temporal o diferente, reconciliarlo con el ID de Supabase
-            if (localRecordId !== String(existingRemote.id)) {
-              await db.inventario.delete(localRecordId)
-              const current = await db.inventario.get(existingRemote.id)
-              await db.inventario.put({
-                ...(current || {}),
-                id: existingRemote.id,
-                id_clinica: entry.id_clinica,
-                id_medicamento: medIdParsed,
-                lote: loteTrimmed,
-                stock: newRemoteStock,
-                fecha_caducidad: entry.fecha_caducidad,
-                update_date: now,
-                medicamento: entry.medicamento,
-                clave_ssa: entry.clave_ssa,
-                codigo_barras: entry.codigo_barras,
-                presentacion: entry.presentacion,
-              })
-            }
-          }
-        } else {
-          const { data: inserted, error: insertErr } = await supabase
-            .from('Inventario')
-            .insert(payload)
-            .select()
-
-          if (insertErr) {
-            console.warn('[inventarioRepository] Error al insertar en Supabase, encolando offline:', insertErr.message)
-            await syncQueueRepository.enqueue('Inventario', 'insert', localRecordId, payload)
-          } else if (inserted && inserted[0]) {
-            // Reemplazar ID temporal con ID real de Supabase
-            const remoteId = inserted[0].id
-            if (localRecordId !== String(remoteId)) {
-              await db.inventario.delete(localRecordId)
-              await db.inventario.put({
-                id: remoteId,
-                id_clinica: entry.id_clinica,
-                id_medicamento: medIdParsed,
-                lote: loteTrimmed,
-                stock: stockNum,
-                fecha_caducidad: entry.fecha_caducidad,
-                update_date: now,
-                medicamento: entry.medicamento,
-                clave_ssa: entry.clave_ssa,
-                codigo_barras: entry.codigo_barras,
-                presentacion: entry.presentacion,
-              })
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('[inventarioRepository] Sin conexión directa con Supabase, encolando offline:', err)
-        await syncQueueRepository.enqueue('Inventario', 'insert', localRecordId, payload)
-      }
+      // 5. Registrar movimiento en tabla Bitacora (Dexie + cola de Supabase)
+      await bitacoraRepository.recordMovement({
+        id_clinica: Number(entry.id_clinica),
+        id_inventario: localRecordId,
+        tipo_movimiento: 'Entrada',
+        cantidad: stockNum,
+        fecha_hora: now,
+        lookup: {
+          id_clinica: Number(entry.id_clinica),
+          id_medicamento: medIdParsed,
+          lote: loteTrimmed,
+        },
+      })
     }
 
     await this.deduplicateLocal()
@@ -385,41 +321,54 @@ export const inventarioRepository = {
   },
 
   /**
-   * Elimina un registro de inventario en Dexie y en Supabase (o encola si está offline).
+   * Elimina un registro de inventario en Dexie y encola la eliminación para Supabase (Offline-First).
    */
   async delete(id: number | string): Promise<void> {
+    const parsedId: number | string =
+      !isNaN(Number(id)) && !String(id).includes('-') ? Number(id) : id
+    const existingLocal =
+      (await db.inventario.get(parsedId as any)) ||
+      (await db.inventario.get(id as any)) ||
+      (await db.inventario.filter((item) => String(item.id) === String(id)).first())
+
     await db.inventario.delete(id as unknown as string)
     if (!isNaN(Number(id))) {
       await db.inventario.delete(Number(id))
     }
     await db.medicines.delete(String(id))
 
-    try {
-      const { error } = await supabase.from('Inventario').delete().eq('id', id)
-      if (error) {
-        console.warn('[inventarioRepository] Error al eliminar en Supabase, encolando offline:', error.message)
-        await syncQueueRepository.enqueue('Inventario', 'delete', String(id), {})
-      }
-    } catch (err) {
-      console.warn('[inventarioRepository] Sin conexión directa con Supabase, encolando eliminación offline:', err)
-      await syncQueueRepository.enqueue('Inventario', 'delete', String(id), {})
-    }
+    const deletePayload: Record<string, unknown> = existingLocal
+      ? {
+          _lookup: {
+            id_clinica: Number(existingLocal.id_clinica),
+            id_medicamento: existingLocal.id_medicamento,
+            lote: String(existingLocal.lote || '').trim(),
+          },
+        }
+      : {}
+
+    await syncQueueRepository.enqueue('Inventario', 'delete', String(id), deletePayload)
   },
 
   /**
    * Actualiza el stock de un medicamento en Dexie y en Supabase (o encola si está offline).
    * Soporta tanto `quantityDispensed` (cantidad a descontar) como `newStock` (nuevo stock final).
+   * Registra automáticamente el movimiento en la tabla Bitacora de Supabase.
    */
   async updateStock({
     recordId,
     newStock,
     quantityDispensed,
     reason,
+    tipoMovimiento,
+    folioReceta,
   }: {
     recordId: number | string
     newStock?: number
     quantityDispensed?: number
     reason: string
+    tipoMovimiento?: TipoMovimiento
+    folioReceta?: string
   }): Promise<void> {
     const now = new Date().toISOString()
 
@@ -484,84 +433,46 @@ export const inventarioRepository = {
       })
     }
 
-    // 4. Guardar o actualizar en Supabase
-    let remoteId: number | string | null =
+    // 4. Encolar actualización para sincronización asíncrona con Supabase (Offline-First sin bloquear la UI)
+    const remoteId: number | string | null =
       typeof existingLocal.id === 'number' ||
       (!isNaN(Number(existingLocal.id)) && !String(existingLocal.id).includes('-'))
         ? Number(existingLocal.id)
         : null
 
-    // Si el ID local era un UUID temporal, buscar su ID real numérico en Supabase
-    if (!remoteId) {
-      try {
-        const medIdParsed = !isNaN(Number(existingLocal.id_medicamento))
-          ? Number(existingLocal.id_medicamento)
-          : existingLocal.id_medicamento
-
-        const { data: remoteRecord } = await supabase
-          .from('Inventario')
-          .select('id')
-          .eq('id_clinica', Number(existingLocal.id_clinica))
-          .eq('id_medicamento', medIdParsed)
-          .eq('lote', String(existingLocal.lote || '').trim())
-          .maybeSingle()
-
-        if (remoteRecord && remoteRecord.id) {
-          remoteId = remoteRecord.id
-        }
-      } catch (e) {
-        console.warn('[inventarioRepository] Error buscando ID remoto en Supabase:', e)
-      }
-    }
-
-    const targetId = remoteId || existingLocal.id
+    const targetId = remoteId ?? existingLocal.id
     const payload: Record<string, unknown> = {
       stock: finalStock,
       update_date: now,
+      _lookup: {
+        id_clinica: Number(existingLocal.id_clinica),
+        id_medicamento: existingLocal.id_medicamento,
+        lote: String(existingLocal.lote || '').trim(),
+      },
     }
 
-    try {
-      // Paso 1: SIEMPRE actualizar el stock en Supabase (incluso si llega a 0) para que el descuento quede aplicado
-      const { error: updateError } = await supabase
-        .from('Inventario')
-        .update(payload)
-        .eq('id', targetId)
+    await syncQueueRepository.enqueue('Inventario', 'update', String(targetId), payload)
 
-      if (updateError) {
-        console.warn(
-          '[inventarioRepository] Error al actualizar stock en Supabase, encolando offline:',
-          updateError.message
-        )
-        await syncQueueRepository.enqueue('Inventario', 'update', String(targetId), payload)
-      }
+    // 5. Registrar movimiento en tabla Bitacora (Dexie + cola de Supabase)
+    const resolvedTipo: TipoMovimiento =
+      tipoMovimiento ||
+      (folioReceta?.trim() || quantityDispensed !== undefined ? 'Salida' : 'Ajuste')
 
-      // Paso 2: Si el stock llegó a 0 o menos, intentar además eliminar el registro en Supabase
-      if (finalStock <= 0) {
-        const { error: deleteError } = await supabase
-          .from('Inventario')
-          .delete()
-          .eq('id', targetId)
+    const bitacoraCantidad =
+      resolvedTipo === 'Salida' ? dispensedNum : Math.abs(finalStock - currentStock)
 
-        if (deleteError) {
-          console.warn(
-            '[inventarioRepository] Supabase no permitió eliminar el registro (posible restricción RLS o FK), pero el stock ya quedó descontado en 0:',
-            deleteError.message
-          )
-        } else {
-          // Si Supabase sí eliminó el registro exitosamente, también lo removemos por completo de Dexie
-          await db.inventario.delete(existingLocal.id as unknown as string)
-          if (!isNaN(Number(existingLocal.id))) {
-            await db.inventario.delete(Number(existingLocal.id))
-          }
-        }
-      }
-    } catch (err) {
-      // Sin conexión directa con Supabase: encolar según corresponda
-      await syncQueueRepository.enqueue('Inventario', 'update', String(targetId), payload)
-      if (finalStock <= 0) {
-        await syncQueueRepository.enqueue('Inventario', 'delete', String(targetId), {})
-      }
-      console.warn('[inventarioRepository] Sin conexión directa con Supabase, encolando operación offline:', err)
-    }
+    await bitacoraRepository.recordMovement({
+      id_clinica: Number(existingLocal.id_clinica),
+      id_inventario: targetId,
+      tipo_movimiento: resolvedTipo,
+      folio_receta: folioReceta?.trim() || null,
+      cantidad: bitacoraCantidad,
+      fecha_hora: now,
+      lookup: {
+        id_clinica: Number(existingLocal.id_clinica),
+        id_medicamento: existingLocal.id_medicamento,
+        lote: String(existingLocal.lote || '').trim(),
+      },
+    })
   }
 }

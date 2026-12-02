@@ -59,7 +59,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 
-type FilterMode = "todos" | "correctos" | "urgentes" | "criticos";
+type FilterMode = "todos" | "correctos" | "urgentes" | "criticos" | "agotados";
 
 export interface DisplayInventoryItem {
   id: string | number;
@@ -259,10 +259,20 @@ export const InventoryPage: React.FC = () => {
     try {
       await inventarioRepository.delete(medicineToDelete.id);
       await refreshPendingCount();
-      toast.success("Registro eliminado del inventario");
+      if (isOnline) {
+        triggerSync().catch(() => {});
+      }
+      toast.success(
+        isOnline
+          ? "Registro eliminado del inventario"
+          : "Registro eliminado localmente (modo offline). Se sincronizará al recuperar conexión.",
+      );
     } catch (err) {
       console.error("Error al eliminar del inventario:", err);
       toast.error("No se pudo eliminar el registro");
+    } finally {
+      setMedicineToDelete(null);
+      setLoteToVerify("");
     }
   };
 
@@ -274,29 +284,46 @@ export const InventoryPage: React.FC = () => {
 
   // Activa para actualizar la cantidad de un registro del inventario
   const handleUpdateQuantity = (medicine: DisplayInventoryItem) => {
+    setIsUpdating(false);
     setUpdatequantity(true);
     setMedicineToUpdate(medicine);
   };
 
   // Actualiza la cantidad de un registro del inventario
   const UpdateQuantity = async () => {
+    if (!medicineToUpdate || isUpdating) return;
     setIsUpdating(true);
-    if (!medicineToUpdate) return;
 
     try {
       await inventarioRepository.updateStock({
         recordId: String(medicineToUpdate.id),
-        newStock: Number(medicineToUpdate.stock),
+        newStock: Math.max(0, Number(medicineToUpdate.stock) || 0),
         reason: "Ajuste",
+        tipoMovimiento: "Ajuste",
       });
       await refreshPendingCount();
+      if (isOnline) {
+        triggerSync().catch(() => {});
+      }
       setUpdatequantity(false);
-      setIsUpdating(false);
-      toast.success("Registro actualizado del inventario");
+      setMedicineToUpdate(null);
+      toast.success(
+        isOnline
+          ? "Registro actualizado del inventario"
+          : "Stock actualizado localmente (modo offline). Se sincronizará al recuperar conexión.",
+      );
     } catch (err) {
+      console.error("Error al actualizar stock:", err);
       toast.error("No se pudo actualizar el registro");
+    } finally {
+      setIsUpdating(false);
     }
   };
+
+  const outOfStockCount = useMemo(
+    () => (inventoryItems || []).filter((m) => (Number(m.stock) || 0) <= 0).length,
+    [inventoryItems],
+  );
 
   const filteredMedicines = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -314,6 +341,14 @@ export const InventoryPage: React.FC = () => {
           batchNum.includes(query);
 
         if (!matchesSearch) return false;
+
+        const stockNum = Number(m.stock) || 0;
+        if (filterMode === "agotados") {
+          return stockNum <= 0;
+        }
+
+        // En las vistas activas (Todos / FEFO) ocultar lotes agotados en 0
+        if (stockNum <= 0) return false;
 
         if (filterMode !== "todos") {
           const category = getExpiryFilterCategory(
@@ -440,6 +475,13 @@ export const InventoryPage: React.FC = () => {
             onClick={() => setFilterMode("criticos")}
           >
             Críticos (&lt; 6 meses)
+          </Button>
+          <Button
+            size="sm"
+            variant={filterMode === "agotados" ? "destructive" : "secondary"}
+            onClick={() => setFilterMode("agotados")}
+          >
+            Agotados ({outOfStockCount})
           </Button>
         </div>
 
@@ -571,13 +613,21 @@ export const InventoryPage: React.FC = () => {
                             </InputGroupAddon>
                           </InputGroup>
                           <Button
-                            onClick={() => setUpdatequantity(false)}
+                            type="button"
+                            onClick={() => {
+                              setUpdatequantity(false);
+                              setMedicineToUpdate(null);
+                              setIsUpdating(false);
+                            }}
+                            disabled={isUpdating}
                             variant="destructive"
                             className="cursor-pointer h-min w-m"
                           >
                             <X />
                           </Button>
                         </div>
+                      ) : m.stock <= 0 ? (
+                        <Badge variant="destructive">Agotado (0 pzas)</Badge>
                       ) : (
                         <span className="inline-flex items-center gap-1.5">
                           {m.stock} piezas

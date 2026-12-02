@@ -1,5 +1,11 @@
 import Dexie, { type EntityTable } from 'dexie'
-import type { Medicine, InventoryMovement, CatalogoMedicamento, InventarioItem } from '../types/inventory.types'
+import type {
+  Medicine,
+  InventoryMovement,
+  CatalogoMedicamento,
+  InventarioItem,
+  BitacoraMovement,
+} from '../types/inventory.types'
 import type { SyncQueueItem } from '../types/sync.types'
 
 /**
@@ -12,6 +18,7 @@ export class SIINMDatabase extends Dexie {
   inventoryMovements!: EntityTable<InventoryMovement, 'id'>
   syncQueue!: EntityTable<SyncQueueItem, 'id'>
   inventario!: EntityTable<InventarioItem, 'id'>
+  bitacora!: EntityTable<BitacoraMovement, 'id'>
 
   constructor() {
     super('SIINM_OfflineDB')
@@ -28,6 +35,10 @@ export class SIINMDatabase extends Dexie {
 
     this.version(3).stores({
       inventario: '++id, id_clinica, id_medicamento, lote, stock, fecha_caducidad, update_date',
+    })
+
+    this.version(4).stores({
+      bitacora: 'id, id_clinica, id_inventario, tipo_movimiento, folio_receta, fecha_hora',
     })
   }
 }
