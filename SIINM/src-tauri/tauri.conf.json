@@ -40,7 +40,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJEMjk5OUQ1NDAzNTYzQUIKUldTcll6VkExWmtwdlJKZ3BpK1dtRnlLYmNMdWtxa2Q4ZENUNndsTENxcnFiYWI2RVFvclhxaXUK",
+      "pubkey": "ZFc1MGNuVnpkR1ZrSUdOdmJXMWxiblE2SUcxcGJtbHphV2R1SUhCMVlteHBZeUJyWlhrNklEUXhORGd6TUVGRE1UQkNRVFJEUWtJS1VsZFROMVJNYjFGeVJFSkpVVmhVUmtjekt6bGpNRFZ1YnpOTVZHeEpibEYyZEUxSWFYazNMekZZTkVaU1MwUlNSVGg0TDJoSGJWUUs=",
       "endpoints": [
         "https://github.com/Josue789/SIINM/releases/latest/download/latest.json"
       ]
