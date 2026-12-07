@@ -10,9 +10,6 @@ import {
   WifiOff,
   Edit,
   MoreVertical,
-  X,
-  Check,
-  Loader2,
 } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "@/db";
@@ -54,10 +51,9 @@ import {
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+  StockAdjustConfirmDialog,
+  StockInlineEditor,
+} from "@/components/common/StockAdjustmentControls";
 
 type FilterMode = "todos" | "correctos" | "urgentes" | "criticos" | "agotados";
 
@@ -149,6 +145,8 @@ export const InventoryPage: React.FC = () => {
   const [updateQuantity, setUpdatequantity] = useState(false);
   const [medicineToUpdate, setMedicineToUpdate] =
     useState<DisplayInventoryItem | null>(null);
+  const [originalStockToUpdate, setOriginalStockToUpdate] = useState(0);
+  const [confirmStockOpen, setConfirmStockOpen] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
 
   // Limpiar cualquier registro duplicado residual en Dexie al montar la página
@@ -285,8 +283,18 @@ export const InventoryPage: React.FC = () => {
   // Activa para actualizar la cantidad de un registro del inventario
   const handleUpdateQuantity = (medicine: DisplayInventoryItem) => {
     setIsUpdating(false);
+    setConfirmStockOpen(false);
     setUpdatequantity(true);
-    setMedicineToUpdate(medicine);
+    setOriginalStockToUpdate(Number(medicine.stock) || 0);
+    setMedicineToUpdate({ ...medicine });
+  };
+
+  // Cancela la edición en línea del stock
+  const handleCancelStockEdit = () => {
+    setConfirmStockOpen(false);
+    setUpdatequantity(false);
+    setMedicineToUpdate(null);
+    setIsUpdating(false);
   };
 
   // Actualiza la cantidad de un registro del inventario
@@ -305,6 +313,7 @@ export const InventoryPage: React.FC = () => {
       if (isOnline) {
         triggerSync().catch(() => {});
       }
+      setConfirmStockOpen(false);
       setUpdatequantity(false);
       setMedicineToUpdate(null);
       toast.success(
@@ -578,54 +587,24 @@ export const InventoryPage: React.FC = () => {
                     </TableCell>
                     <TableCell className="font-bold text-slate-800">
                       {updateQuantity && medicineToUpdate && medicineToUpdate.id === m.id ? (
-                        <div className="flex gap-2">
-                          <InputGroup className="w-[50%]">
-                            <InputGroupInput
-                              className="w-full"
-                              type="number"
-                              disabled={isUpdating}
-                              value={medicineToUpdate.stock}
-                              onChange={(e) => {
-                                setMedicineToUpdate({
-                                  id: medicineToUpdate.id,
-                                  clave_ssa: medicineToUpdate.clave_ssa,
-                                  medicamento: medicineToUpdate.medicamento,
-                                  presentacion: medicineToUpdate.presentacion,
-                                  lote: medicineToUpdate.lote,
-                                  fecha_caducidad:
-                                    medicineToUpdate.fecha_caducidad,
-                                  stock: Number(e.target.value),
-                                });
-                              }}
-                            />
-                            <InputGroupAddon align="inline-end">
-                              {isUpdating ? (
-                                <Loader2 className="w-5 h-5 animate-spin" />
-                              ) : (
-                                <Button
-                                  onClick={() => UpdateQuantity()}
-                                  variant="ghost"
-                                  className="hover:bg-green-100 hover:text-green-700 w-min h-min"
-                                >
-                                  <Check className="w-5 h-5 " />
-                                </Button>
-                              )}
-                            </InputGroupAddon>
-                          </InputGroup>
-                          <Button
-                            type="button"
-                            onClick={() => {
-                              setUpdatequantity(false);
-                              setMedicineToUpdate(null);
-                              setIsUpdating(false);
-                            }}
-                            disabled={isUpdating}
-                            variant="destructive"
-                            className="cursor-pointer h-min w-m"
-                          >
-                            <X />
-                          </Button>
-                        </div>
+                        <StockInlineEditor
+                          key={String(m.id)}
+                          value={medicineToUpdate.stock}
+                          itemName={medicineToUpdate.medicamento}
+                          disabled={isUpdating}
+                          onChange={(nextStock) =>
+                            setMedicineToUpdate((prev) =>
+                              prev ? { ...prev, stock: nextStock } : null,
+                            )
+                          }
+                          onRequestConfirm={(resolvedStock) => {
+                            setMedicineToUpdate((prev) =>
+                              prev ? { ...prev, stock: resolvedStock } : null,
+                            );
+                            setConfirmStockOpen(true);
+                          }}
+                          onCancel={handleCancelStockEdit}
+                        />
                       ) : m.stock <= 0 ? (
                         <Badge variant="destructive">Agotado (0 pzas)</Badge>
                       ) : (
@@ -675,6 +654,28 @@ export const InventoryPage: React.FC = () => {
           <TablePagination table={table} />
         </Card>
       )}
+      <StockAdjustConfirmDialog
+        open={confirmStockOpen}
+        onOpenChange={setConfirmStockOpen}
+        item={
+          medicineToUpdate
+            ? {
+                id: medicineToUpdate.id,
+                medicamento: medicineToUpdate.medicamento,
+                clave_ssa: medicineToUpdate.clave_ssa,
+                lote: medicineToUpdate.lote,
+                fecha_caducidad: medicineToUpdate.fecha_caducidad,
+                currentStock: originalStockToUpdate,
+                newStock: Math.max(0, Number(medicineToUpdate.stock) || 0),
+                clinicaNombre:
+                  user?.clinicaNombre ||
+                  (user?.clinicaId ? `Clínica #${user.clinicaId}` : undefined),
+              }
+            : null
+        }
+        isSubmitting={isUpdating}
+        onConfirm={UpdateQuantity}
+      />
       <AlertDialog open={confirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>

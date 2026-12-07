@@ -6,6 +6,9 @@ import {
   Search,
   Loader2,
   PencilSparkles,
+  PackageCheck,
+  FileText,
+  Building2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,13 +22,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { inventarioRepository } from "@/db/repositories/inventario.repository";
 import { catalogoMedicamentoRepository } from "@/db/repositories/catalogoMedicamento.repository";
 import { useAuth } from "@/context/AuthContext";
 import { useNetwork } from "@/context/NetworkContext";
 import { toast } from "react-toastify";
-import { DialogClose } from "@radix-ui/react-dialog";
 
 interface PrescriptionMedication {
   id: string;
@@ -156,6 +166,10 @@ export const PrescriptionsPage: React.FC = () => {
 
   // Medicamentos/lotes agregados para surtir
   const [addedItems, setAddedItems] = useState<PrescriptionMedication[]>([]);
+  // Valores temporales de texto para los inputs de cantidad mientras el usuario escribe
+  const [quantityInputs, setQuantityInputs] = useState<Record<string, string>>(
+    {},
+  );
 
   // Procesamiento de información para traer datos de inventario
   const loadData = async () => {
@@ -271,25 +285,105 @@ export const PrescriptionsPage: React.FC = () => {
 
   const handleRemoveItem = (id: string) => {
     setAddedItems((prev) => prev.filter((item) => item.id !== id));
+    setQuantityInputs((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
   const handleUpdateQuantity = (id: string, delta: number) => {
+    const target = addedItems.find((item) => item.id === id);
+    if (!target) return;
+
+    const newQty = target.quantity + delta;
+    if (newQty < 1) return;
+
+    if (delta > 0 && target.stock > 0 && newQty > target.stock) {
+      toast.warning(
+        `Stock máximo disponible alcanzado para el lote ${target.lote} (${target.stock} piezas)`,
+      );
+      return;
+    }
+
     setAddedItems((prev) =>
-      prev.map((item) => {
-        if (item.id === id) {
-          const newQty = item.quantity + delta;
-          if (newQty < 1) return item;
-          if (delta > 0 && item.stock > 0 && newQty > item.stock) {
-            toast.warning(
-              `Stock máximo disponible alcanzado para el lote ${item.lote} (${item.stock} piezas)`,
-            );
-            return item;
-          }
-          return { ...item, quantity: newQty };
-        }
-        return item;
-      }),
+      prev.map((item) =>
+        item.id === id ? { ...item, quantity: newQty } : item,
+      ),
     );
+    setQuantityInputs((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handleQuantityInputChange = (id: string, rawValue: string) => {
+    // Permitir únicamente dígitos
+    if (!/^\d*$/.test(rawValue)) return;
+
+    const target = addedItems.find((item) => item.id === id);
+    if (!target) return;
+
+    if (rawValue === "") {
+      setQuantityInputs((prev) => ({ ...prev, [id]: "" }));
+      return;
+    }
+
+    const parsed = parseInt(rawValue, 10);
+    if (isNaN(parsed) || parsed < 1) {
+      setQuantityInputs((prev) => ({ ...prev, [id]: rawValue }));
+      return;
+    }
+
+    if (target.stock > 0 && parsed > target.stock) {
+      toast.warning(
+        `Stock máximo disponible alcanzado para el lote ${target.lote} (${target.stock} piezas)`,
+      );
+      setAddedItems((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, quantity: target.stock } : item,
+        ),
+      );
+      setQuantityInputs((prev) => ({ ...prev, [id]: String(target.stock) }));
+      return;
+    }
+
+    setAddedItems((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, quantity: parsed } : item,
+      ),
+    );
+    setQuantityInputs((prev) => ({ ...prev, [id]: String(parsed) }));
+  };
+
+  const handleQuantityInputBlur = (id: string) => {
+    const rawValue = quantityInputs[id];
+    if (rawValue === undefined) return;
+
+    const target = addedItems.find((item) => item.id === id);
+    if (target) {
+      const parsed = parseInt(rawValue, 10);
+      let finalQty = isNaN(parsed) || parsed < 1 ? 1 : parsed;
+      if (target.stock > 0 && finalQty > target.stock) {
+        finalQty = target.stock;
+      }
+      if (finalQty !== target.quantity) {
+        setAddedItems((prev) =>
+          prev.map((item) =>
+            item.id === id ? { ...item, quantity: finalQty } : item,
+          ),
+        );
+      }
+    }
+
+    setQuantityInputs((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
   /**
@@ -432,6 +526,7 @@ export const PrescriptionsPage: React.FC = () => {
       // 5. Refrescar datos de inventario y limpiar formulario
       await loadData();
       setAddedItems([]);
+      setQuantityInputs({});
       setRecipeFolio("");
       setBarcodeInput("");
       toast.success(
@@ -571,7 +666,7 @@ export const PrescriptionsPage: React.FC = () => {
 
                   {/* Contador de cantidad y botón eliminar */}
                   <div className="flex items-center gap-3 shrink-0 self-end md:self-auto">
-                    <div className="flex items-center bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                    <div className="flex items-center bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/20">
                       <button
                         type="button"
                         onClick={() => handleUpdateQuantity(item.id, -1)}
@@ -579,9 +674,29 @@ export const PrescriptionsPage: React.FC = () => {
                       >
                         -
                       </button>
-                      <span className="px-3 py-1 text-xs font-bold text-slate-800 min-w-8 text-center">
-                        {item.quantity}
-                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        aria-label={`Cantidad para ${item.name}`}
+                        value={quantityInputs[item.id] ?? String(item.quantity)}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) =>
+                          handleQuantityInputChange(item.id, e.target.value)
+                        }
+                        onBlur={() => handleQuantityInputBlur(item.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            handleUpdateQuantity(item.id, 1);
+                          } else if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            handleUpdateQuantity(item.id, -1);
+                          }
+                        }}
+                        className="w-14 px-1.5 py-1 text-xs font-bold text-slate-800 text-center bg-transparent border-x border-slate-200 focus:outline-none focus:bg-blue-50/40"
+                      />
                       <button
                         type="button"
                         onClick={() => handleUpdateQuantity(item.id, 1)}
@@ -623,6 +738,7 @@ export const PrescriptionsPage: React.FC = () => {
             variant="destructive"
             onClick={() => {
               setAddedItems([]);
+              setQuantityInputs({});
               setRecipeFolio("");
               toast.info("Surtimiento cancelado");
             }}
@@ -648,53 +764,151 @@ export const PrescriptionsPage: React.FC = () => {
         </div>
       </Card>
 
-      {/* Dialog confirmacion de entrega de medicamento */}
+      {/* Diálogo de Confirmación y Concentrado de Surtimiento */}
       <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
-        <DialogContent className="w-full max-w-4xl sm:min-w-3xl sm:max-h-160 min-h-[60vh] max-h-[80vh]">
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Confirmar entrega</DialogTitle>
-            <DialogDescription className="py-4 text-sm font-semibold">
-              Verifica que se esta entregando la cantidad y lote correcto de
-              cada medicamento
+            <DialogTitle className="flex items-center gap-2 text-base md:text-lg font-bold text-slate-800">
+              <PackageCheck className="w-5 h-5 text-blue-600" />
+              <span>Confirmar Surtimiento de Receta</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              Verifica el concentrado de medicamentos, lotes y cantidades que se
+              entregarán y descontarán del inventario.
             </DialogDescription>
           </DialogHeader>
-          <ScrollArea className="max-h-140 gap-2">
-            {addedItems.map((item) => (
-              <Card
-                key={item.id}
-                className="py-2 px-4 flex items-center justify-between my-3"
-              >
-                <div className="flex flex-col">
-                  <span className="font-semibold text-slate-800">
-                    {item.name}
-                  </span>
-                  <div className="flex items-center gap-2 mt-1 text-xs text-slate-500">
-                    <Badge
-                      variant="outline"
-                      className="font-mono text-xs bg-white text-slate-700"
-                    >
-                      {item.lote}
-                    </Badge>
-                    <span>Cad: {item.caducidad}</span>
+
+          <div className="space-y-4 py-2">
+            {/* Tarjeta de Folio y Clínica */}
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-lg bg-blue-100 text-blue-700 shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                      Folio de Receta
+                    </span>
+                    <span className="text-xs font-bold font-mono text-slate-800">
+                      {recipeFolio.trim()}
+                    </span>
                   </div>
                 </div>
-                <span className="font-semibold text-slate-800">
-                  {item.quantity}
+
+                {(user?.clinicaNombre || user?.clinicaId) && (
+                  <Badge className="bg-blue-600 text-white text-[10px] self-start sm:self-center gap-1">
+                    <Building2 className="w-3 h-3" />
+                    <span>
+                      {user?.clinicaNombre || `Clínica #${user.clinicaId}`}
+                    </span>
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            {/* Resumen de totales */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-2.5 bg-blue-50/50 border border-blue-100 rounded-xl">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Insumos Distintos
                 </span>
-              </Card>
-            ))}
-          </ScrollArea>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline">Cancelar</Button>
-            </DialogClose>
-            <Button disabled={loading} onClick={handleConfirmRecipe}>
+                <span className="text-base font-extrabold text-blue-700">
+                  {addedItems.length}{" "}
+                  {addedItems.length === 1 ? "tipo" : "tipos"}
+                </span>
+              </div>
+              <div className="p-2.5 bg-emerald-50/50 border border-emerald-100 rounded-xl">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                  Total de Piezas
+                </span>
+                <span className="text-base font-extrabold text-emerald-700">
+                  {addedItems.reduce((acc, i) => acc + i.quantity, 0)} piezas
+                </span>
+              </div>
+            </div>
+
+            {/* Tabla del concentrado */}
+            <div>
+              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                Detalle del Concentrado
+              </p>
+              <ScrollArea className="max-h-56 border border-slate-200 rounded-xl overflow-hidden">
+                <Table>
+                  <TableHeader className="bg-slate-100/70 sticky top-0">
+                    <TableRow>
+                      <TableHead className="text-[11px] font-bold text-slate-700">
+                        Medicamento
+                      </TableHead>
+                      <TableHead className="text-[11px] font-bold text-slate-700">
+                        Clave SSA
+                      </TableHead>
+                      <TableHead className="text-[11px] font-bold text-slate-700">
+                        Lote
+                      </TableHead>
+                      <TableHead className="text-[11px] font-bold text-slate-700">
+                        Caducidad
+                      </TableHead>
+                      <TableHead className="text-[11px] font-bold text-slate-700 text-right">
+                        Cantidad
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {addedItems.map((item) => (
+                      <TableRow
+                        key={item.id}
+                        className="text-xs hover:bg-slate-50/60"
+                      >
+                        <TableCell className="font-semibold text-slate-800">
+                          {item.name}
+                        </TableCell>
+                        <TableCell className="font-mono text-slate-500 text-[11px]">
+                          {item.ssa || "Sin clave"}
+                        </TableCell>
+                        <TableCell className="font-mono font-bold text-slate-700">
+                          {item.lote}
+                        </TableCell>
+                        <TableCell className="text-slate-600">
+                          {item.caducidad}
+                        </TableCell>
+                        <TableCell className="text-right font-extrabold text-blue-600">
+                          {item.quantity} pzas
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </ScrollArea>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0 pt-2 border-t border-slate-100">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsConfirmOpen(false)}
+              disabled={loading}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              onClick={handleConfirmRecipe}
+              disabled={loading}
+              className="bg-blue-600 hover:bg-blue-700 text-white font-bold gap-2"
+            >
               {loading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Surtiendo...</span>
+                </>
               ) : (
-                <Check className="w-4 h-4" />
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Confirmar y Surtir</span>
+                </>
               )}
-              <span>Confirmar</span>
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -6,8 +6,6 @@ import {
   Pencil,
   Trash2,
   LoaderCircle,
-  X,
-  Check,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -46,10 +44,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+  StockAdjustConfirmDialog,
+  StockInlineEditor,
+} from "@/components/common/StockAdjustmentControls";
 
 type FilterMode = "todos" | "correctos" | "urgentes" | "criticos" | "agotados";
 
@@ -118,7 +115,9 @@ export const SupervisionPage: React.FC = () => {
   const [clinicsData, setClinicsData] = useState<Clinica[]>([]);
   const [inventarios, setInventarios] = useState<InventarioItem[]>([]);
   const [idToEdit, setIdToEdit] = useState("");
+  const [itemToEdit, setItemToEdit] = useState<InventarioItem | null>(null);
   const [stock, setStock] = useState(0);
+  const [confirmStockOpen, setConfirmStockOpen] = useState(false);
   const [loteToVerify, setLoteToVerify] = useState("");
   const [medicineToDelete, setMedicineToDelete] =
     useState<InventarioItem | null>(null);
@@ -219,6 +218,12 @@ export const SupervisionPage: React.FC = () => {
     10,
   );
 
+  const handleCancelStockEdit = () => {
+    setConfirmStockOpen(false);
+    setIdToEdit("");
+    setItemToEdit(null);
+  };
+
   const saveChanges = async () => {
     if (!idToEdit || isUpdating) return;
     setIsUpdating(true);
@@ -239,7 +244,9 @@ export const SupervisionPage: React.FC = () => {
           ? "Stock actualizado exitosamente"
           : "Stock actualizado localmente (modo offline). Se sincronizará al recuperar conexión.",
       );
+      setConfirmStockOpen(false);
       setIdToEdit("");
+      setItemToEdit(null);
     } catch {
       toast.error("Error al actualizar el stock");
     } finally {
@@ -449,40 +456,18 @@ export const SupervisionPage: React.FC = () => {
                     </TableCell>
                     <TableCell className="font-bold text-slate-800">
                       {idToEdit === itemIdStr ? (
-                        <div className="flex flex-row items-center space-x-2">
-                          <InputGroup>
-                            <InputGroupInput
-                              type="number"
-                              value={stock}
-                              onChange={(e) => {
-                                const value = Number(e.target.value);
-                                setStock(value >= 0 ? value : 0);
-                              }}
-                              className="w-42"
-                            />
-                            <InputGroupAddon align="inline-end">
-                              {isUpdating ? (
-                                <LoaderCircle className="animate-spin" />
-                              ) : (
-                                <Button
-                                  onClick={() => saveChanges()}
-                                  disabled={isUpdating}
-                                  variant="ghost"
-                                  className="h-min w-min p-2 hover:text-green-700 hover:bg-green-100 hover:cursor-pointer"
-                                >
-                                  <Check className="h-5 w-5" />
-                                </Button>
-                              )}
-                            </InputGroupAddon>
-                          </InputGroup>
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            onClick={() => setIdToEdit("")}
-                          >
-                            <X />
-                          </Button>
-                        </div>
+                        <StockInlineEditor
+                          key={itemIdStr}
+                          value={stock}
+                          itemName={item.medicamento || "medicamento"}
+                          disabled={isUpdating}
+                          onChange={(nextStock) => setStock(nextStock)}
+                          onRequestConfirm={(resolvedStock) => {
+                            setStock(resolvedStock);
+                            setConfirmStockOpen(true);
+                          }}
+                          onCancel={handleCancelStockEdit}
+                        />
                       ) : (Number(item.stock) || 0) <= 0 ? (
                         <Badge variant="destructive">Agotado (0 pzas)</Badge>
                       ) : (
@@ -503,8 +488,10 @@ export const SupervisionPage: React.FC = () => {
                         <DropdownMenuContent className="dark:bg-white dark:border-gray-200 ">
                           <DropdownMenuItem
                             onClick={() => {
-                              setStock(item.stock);
+                              setStock(Number(item.stock) || 0);
                               setIdToEdit(itemIdStr);
+                              setItemToEdit(item);
+                              setConfirmStockOpen(false);
                             }}
                             className="cursor-pointer dark:text-gray-800 hover:bg-gray-200 p-2 text-xs flex items-center"
                           >
@@ -534,6 +521,32 @@ export const SupervisionPage: React.FC = () => {
           <TablePagination table={table} />
         )}
       </Card>
+      {/* Diálogo para confirmar ajuste de stock */}
+      <StockAdjustConfirmDialog
+        open={confirmStockOpen}
+        onOpenChange={setConfirmStockOpen}
+        item={
+          itemToEdit
+            ? {
+                id: itemToEdit.id ?? idToEdit,
+                medicamento:
+                  itemToEdit.medicamento || "Medicamento sin nombre",
+                clave_ssa: itemToEdit.clave_ssa,
+                lote: itemToEdit.lote || "S/L",
+                fecha_caducidad: itemToEdit.fecha_caducidad,
+                currentStock: Number(itemToEdit.stock) || 0,
+                newStock: Math.max(0, Number(stock) || 0),
+                clinicaNombre:
+                  clinicsData.find(
+                    (c) => Number(c.id) === Number(itemToEdit.id_clinica),
+                  )?.nombre || `Clínica #${itemToEdit.id_clinica}`,
+              }
+            : null
+        }
+        isSubmitting={isUpdating}
+        onConfirm={saveChanges}
+      />
+
       {/* Diálogo para confirmar eliminacion */}
       <AlertDialog open={openDialog} onOpenChange={setOpenDialog}>
         <AlertDialogContent>
