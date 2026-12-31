@@ -60,6 +60,7 @@ type FilterMode = "todos" | "correctos" | "urgentes" | "criticos" | "agotados";
 export interface DisplayInventoryItem {
   id: string | number;
   clave_ssa: string;
+  codigo_barras: string;
   medicamento: string;
   presentacion: string;
   lote: string;
@@ -205,6 +206,7 @@ export const InventoryPage: React.FC = () => {
             const displayItem: DisplayInventoryItem = {
               id: item.id || key,
               clave_ssa: item.clave_ssa || "",
+              codigo_barras: item.codigo_barras || "",
               medicamento: item.medicamento || "Medicamento sin nombre",
               presentacion: item.presentacion || "Pieza",
               lote: item.lote || "00000",
@@ -234,6 +236,7 @@ export const InventoryPage: React.FC = () => {
         return legacyMedicines.map((m) => ({
           id: m.id,
           clave_ssa: m.clave_ssa || m.code || "",
+          codigo_barras: "",
           medicamento: m.medicamento || m.name || "Medicamento",
           presentacion: m.presentacion || m.dosageForm || "Pieza",
           lote: m.batchNumber || "00000",
@@ -330,7 +333,8 @@ export const InventoryPage: React.FC = () => {
   };
 
   const outOfStockCount = useMemo(
-    () => (inventoryItems || []).filter((m) => (Number(m.stock) || 0) <= 0).length,
+    () =>
+      (inventoryItems || []).filter((m) => (Number(m.stock) || 0) <= 0).length,
     [inventoryItems],
   );
 
@@ -342,12 +346,14 @@ export const InventoryPage: React.FC = () => {
         const medName = (m.medicamento || "").toLowerCase();
         const ssaCode = (m.clave_ssa || "").toLowerCase();
         const batchNum = (m.lote || "").toLowerCase();
+        const barcode = (m.codigo_barras || "").toLowerCase();
 
         const matchesSearch =
           !query ||
           medName.includes(query) ||
           ssaCode.includes(query) ||
-          batchNum.includes(query);
+          batchNum.includes(query) ||
+          barcode.includes(query);
 
         if (!matchesSearch) return false;
 
@@ -500,7 +506,7 @@ export const InventoryPage: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar por medicamento, clave o lote..."
+            placeholder="Buscar por medicamento, clave, lote o código..."
             className="pr-9 h-9 text-xs"
           />
           <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -559,14 +565,19 @@ export const InventoryPage: React.FC = () => {
                     </TableCell>
                     <TableCell className="font-semibold text-slate-800">
                       <div>{m.medicamento}</div>
-                      <span className="text-[10px] text-slate-400 font-normal">
+                      <span className="text-[10px] text-slate-400 font-normal line-clamp-2 ">
                         {m.presentacion}
                       </span>
                     </TableCell>
                     <TableCell className="font-mono text-slate-600 font-semibold">
-                      {m.lote}
+                      <div>{m.lote}</div>
+                      {m.codigo_barras && (
+                        <span className="text-[10px] text-slate-400 font-normal block">
+                          CB: {m.codigo_barras}
+                        </span>
+                      )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="w-max">
                       {expiryCategory === "criticos" ? (
                         <Badge variant="destructive">
                           {m.fecha_caducidad || "N/A"}
@@ -585,8 +596,10 @@ export const InventoryPage: React.FC = () => {
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="font-bold text-slate-800">
-                      {updateQuantity && medicineToUpdate && medicineToUpdate.id === m.id ? (
+                    <TableCell className="font-bold text-slate-800 w-max">
+                      {updateQuantity &&
+                      medicineToUpdate &&
+                      medicineToUpdate.id === m.id ? (
                         <StockInlineEditor
                           key={String(m.id)}
                           value={medicineToUpdate.stock}
@@ -609,7 +622,7 @@ export const InventoryPage: React.FC = () => {
                         <Badge variant="destructive">Agotado (0 pzas)</Badge>
                       ) : (
                         <span className="inline-flex items-center gap-1.5">
-                          {m.stock} piezas
+                          {m.stock} pzas
                           {m.stock <= 5 && (
                             <span title="Stock bajo">
                               <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />

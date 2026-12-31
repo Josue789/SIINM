@@ -178,10 +178,10 @@ export const PrescriptionsPage: React.FC = () => {
     // Llama de la base de datos los medicamentos solo de la clínica del usuario
     const medications = await inventarioRepository.getByClinica(user.clinicaId);
 
-    // Opcionalmente enriquece con el catálogo local para códigos de barra o claves SSA faltantes
+    // Opcionalmente enriquece con el catálogo local para claves SSA o nombres faltantes
     const catalogMap = new Map<
       string,
-      { clave_ssa?: string; codigo_barras?: string; medicamento?: string }
+      { clave_ssa?: string; medicamento?: string }
     >();
     try {
       const catalog = await catalogoMedicamentoRepository.getAll();
@@ -210,7 +210,7 @@ export const PrescriptionsPage: React.FC = () => {
         quantity: 1,
         stock: Number(med.stock) || 0,
         ssa: med.clave_ssa || catInfo?.clave_ssa || "",
-        barcode: med.codigo_barras || catInfo?.codigo_barras || "",
+        barcode: med.codigo_barras || "",
       };
     });
 

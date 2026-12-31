@@ -104,7 +104,6 @@ class SyncEngine {
           medicamento: (newRecord.medicamento as string) || '',
           name: (newRecord.medicamento as string) || '',
           presentacion: (newRecord.presentacion as string) || 'Pieza',
-          codigo_barras: (newRecord.codigo_barras as string) || '',
           activo: newRecord.activo !== undefined ? Boolean(newRecord.activo) : true,
           estatus: newRecord.activo !== false ? 'Activo' : 'Inactivo',
           cantidadPorPieza: (newRecord.cantidadPorPieza as number) || 1,
@@ -141,7 +140,7 @@ class SyncEngine {
         let medicamento = ''
         let clave_ssa = ''
         let presentacion = 'Pieza'
-        let codigo_barras = ''
+        const codigo_barras = (newRecord.codigo_barras as string) || ''
 
         if (newRecord.id_medicamento && db.catalogo_medicamentos) {
           const med = await db.catalogo_medicamentos.get(String(newRecord.id_medicamento))
@@ -149,7 +148,6 @@ class SyncEngine {
             medicamento = med.medicamento || ''
             clave_ssa = med.clave_ssa || ''
             presentacion = med.presentacion || 'Pieza'
-            codigo_barras = med.codigo_barras || ''
           }
         }
 
@@ -301,10 +299,14 @@ class SyncEngine {
 
           if (existingRemote) {
             const updatedStock = Number(existingRemote.stock) + (Number(payload.stock) || 0)
-            const updatePayload = {
+            const barcodeTrimmed = String(payload.codigo_barras || '').trim()
+            const updatePayload: Record<string, unknown> = {
               stock: updatedStock,
               update_date: payload.update_date || new Date().toISOString(),
               fecha_caducidad: payload.fecha_caducidad,
+            }
+            if (barcodeTrimmed) {
+              updatePayload.codigo_barras = barcodeTrimmed
             }
             const { data: updatedData, error: updateErr } = await supabase
               .from('Inventario')
@@ -337,7 +339,8 @@ class SyncEngine {
             let medicamento = ''
             let clave_ssa = ''
             let presentacion = 'Pieza'
-            let codigo_barras = ''
+            const codigo_barras =
+              (remote.codigo_barras as string) || String(payload.codigo_barras || '').trim()
 
             if (remote.id_medicamento && db.catalogo_medicamentos) {
               const med = await db.catalogo_medicamentos.get(String(remote.id_medicamento))
@@ -345,7 +348,6 @@ class SyncEngine {
                 medicamento = med.medicamento || ''
                 clave_ssa = med.clave_ssa || ''
                 presentacion = med.presentacion || 'Pieza'
-                codigo_barras = med.codigo_barras || ''
               }
             }
 
@@ -630,7 +632,6 @@ class SyncEngine {
           medicamento: (d.medicamento as string) || (d.name as string) || '',
           name: (d.medicamento as string) || (d.name as string) || '',
           presentacion: (d.presentacion as string) || 'Pieza',
-          codigo_barras: (d.codigo_barras as string) || '',
           activo: d.activo !== undefined ? Boolean(d.activo) : true,
           estatus: d.activo !== false ? 'Activo' : 'Inactivo',
           cantidadPorPieza: (d.cantidadPorPieza as number) || 1,
@@ -670,7 +671,7 @@ class SyncEngine {
             medicamento: med?.medicamento || '',
             clave_ssa: med?.clave_ssa || '',
             presentacion: med?.presentacion || 'Pieza',
-            codigo_barras: med?.codigo_barras || '',
+            codigo_barras: (d.codigo_barras as string) || '',
           }
         })
 

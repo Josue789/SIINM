@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   Plus,
@@ -72,7 +72,6 @@ export const CatalogPage: React.FC = () => {
     medicamento: string;
     presentacion: string;
     cantidad: number;
-    codigo: string;
     ssa: string;
   }
   const {
@@ -95,7 +94,7 @@ export const CatalogPage: React.FC = () => {
   // Consulta reactiva a Dexie en tiempo real. Se actualiza sola cuando llega un evento
   // de Supabase Realtime o una mutación local. No requiere polling ni bucles de conexión.
   const rawCatalogItems = useLiveQuery(() => medicineRepository.getAll(), []);
-  const catalogItems = rawCatalogItems ?? [];
+  const catalogItems = useMemo(() => rawCatalogItems ?? [], [rawCatalogItems]);
   const isLoading =
     rawCatalogItems === undefined || (isSyncing && catalogItems.length === 0);
 
@@ -119,7 +118,6 @@ export const CatalogPage: React.FC = () => {
   // Manejo de actualizacion de medicamento
   const handleUpdateMedicine = async (data: formValue) => {
     const medicine: Partial<CatalogoMedicamento> = {
-      codigo_barras: data.codigo.trim() || "",
       clave_ssa: data.ssa.trim() || "00000",
       medicamento: data.medicamento.trim(),
       presentacion: data.presentacion.trim() || "Pieza",
@@ -148,7 +146,6 @@ export const CatalogPage: React.FC = () => {
   const handleAddMedicine = async (data: formValue) => {
     const medicine: CatalogoMedicamento = {
       id: crypto.randomUUID(),
-      codigo_barras: data.codigo.trim() || "",
       clave_ssa: data.ssa.trim() || "00000",
       medicamento: data.medicamento.trim(),
       presentacion: data.presentacion.trim() || "Pieza",
@@ -174,7 +171,7 @@ export const CatalogPage: React.FC = () => {
   // Manejo de eliminacion de medicamento
   const confirmDelete = async () => {
     if (!itemToDelete || !codeConfirmation) return;
-    if (codeConfirmation.trim() !== itemToDelete.codigo_barras.trim()) return;
+    if (codeConfirmation.trim() !== (itemToDelete.clave_ssa || "").trim()) return;
     try {
       await medicineRepository.delete(itemToDelete.id);
       if (isOnline) {
@@ -190,32 +187,32 @@ export const CatalogPage: React.FC = () => {
   };
 
   // Funcionamiento de filtro y busqueda
-  const filteredItems = catalogItems.filter((item) => {
-    const medName = (item.medicamento || item.name || "").toLowerCase();
-    const ssaCode = (item.clave_ssa || item.ssa || "").toLowerCase();
-    const barcode = (item.codigo_barras || "").toLowerCase();
+  const filteredItems = useMemo(() => {
     const searchLower = (search || "").toLowerCase().trim();
+    return catalogItems.filter((item) => {
+      const medName = (item.medicamento || item.name || "").toLowerCase();
+      const ssaCode = (item.clave_ssa || item.ssa || "").toLowerCase();
 
-    const matchesSearch =
-      searchLower === "" ||
-      medName.includes(searchLower) ||
-      ssaCode.includes(searchLower) ||
-      barcode.includes(searchLower);
+      const matchesSearch =
+        searchLower === "" ||
+        medName.includes(searchLower) ||
+        ssaCode.includes(searchLower);
 
-    const isActivo =
-      typeof item.activo === "boolean"
-        ? item.activo
-        : item.estatus === "Activo";
+      const isActivo =
+        typeof item.activo === "boolean"
+          ? item.activo
+          : item.estatus === "Activo";
 
-    if (filter === "todos") {
+      if (filter === "todos") {
+        return matchesSearch;
+      } else if (filter === "activo") {
+        return isActivo && matchesSearch;
+      } else if (filter === "inactivo") {
+        return !isActivo && matchesSearch;
+      }
       return matchesSearch;
-    } else if (filter === "activo") {
-      return isActivo && matchesSearch;
-    } else if (filter === "inactivo") {
-      return !isActivo && matchesSearch;
-    }
-    return matchesSearch;
-  });
+    });
+  }, [catalogItems, search, filter]);
 
   // Paginación con @tanstack/react-table (useTable)
   const { table, paginatedData: paginatedItems } = usePaginatedTable(
@@ -231,7 +228,6 @@ export const CatalogPage: React.FC = () => {
     reset({
       cantidad: item.cantidadPorPieza,
       ssa: item.clave_ssa,
-      codigo: item.codigo_barras,
       presentacion: item.presentacion,
       medicamento: item.medicamento,
     });
@@ -302,7 +298,19 @@ export const CatalogPage: React.FC = () => {
             isAdmin && (
               <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
                 <DialogTrigger asChild>
-                  <Button className="shrink-0 self-start sm:self-auto gap-2">
+                  <Button
+                    className="shrink-0 self-start sm:self-auto gap-2"
+                    onClick={() => {
+                      setIsAddingMedicine(true);
+                      setIdAtEdit("");
+                      reset({
+                        ssa: "",
+                        medicamento: "",
+                        presentacion: "",
+                        cantidad: 1,
+                      });
+                    }}
+                  >
                     <Plus className="w-4 h-4" />
                     <span>Añadir medicamento</span>
                   </Button>
@@ -335,22 +343,6 @@ export const CatalogPage: React.FC = () => {
                         />
                         <span className="text-red-700 text-xs font-semibold">
                           {errors.ssa?.message?.toString()}
-                        </span>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                          Codigo de barras
-                        </label>
-                        <Input
-                          placeholder="Ej. 7501012345678"
-                          className={errors.codigo ? "border-red-500" : ""}
-                          {...register("codigo", {
-                            required: "El codigo de barras es obligatoria",
-                          })}
-                        />
-                        <span className="text-red-700 text-xs font-semibold">
-                          {errors.codigo?.message?.toString()}
                         </span>
                       </div>
 
@@ -409,7 +401,15 @@ export const CatalogPage: React.FC = () => {
           }
 
           {/* Dialogo para eliminar */}
-          <AlertDialog open={isDialogDelete} onOpenChange={setIsDialogDelete}>
+          <AlertDialog
+            open={isDialogDelete}
+            onOpenChange={(open) => {
+              setIsDialogDelete(open);
+              if (!open) {
+                setCodeConfirmation("");
+              }
+            }}
+          >
             <AlertDialogContent>
               <AlertDialogHeader>Confirma la operacion</AlertDialogHeader>
               <AlertDialogDescription>
@@ -417,20 +417,27 @@ export const CatalogPage: React.FC = () => {
                   Al eliminar este medicamento perdera la relacion con sus lotes
                 </span>
                 <p className="text-sm my-5">
-                  Para continuar con la operacion escanea o ingresa el codigo de
-                  barras del medicamento
+                  Para continuar con la operación ingresa la clave SSA del
+                  medicamento{" "}
+                  {itemToDelete?.clave_ssa ? (
+                    <strong className="font-mono">
+                      ({itemToDelete.clave_ssa})
+                    </strong>
+                  ) : null}
                 </p>
               </AlertDialogDescription>
               <Input
                 type="text"
                 value={codeConfirmation}
+                placeholder={itemToDelete?.clave_ssa || "Ingresa la clave SSA"}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
-                    if (codeConfirmation !== itemToDelete?.codigo_barras) {
+                    if (
+                      codeConfirmation.trim() !==
+                      (itemToDelete?.clave_ssa || "").trim()
+                    ) {
                       return;
                     }
-                    setCodeConfirmation("");
-                    setIsDialogDelete(false);
                     confirmDelete();
                   }
                 }}
@@ -444,14 +451,20 @@ export const CatalogPage: React.FC = () => {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setIsDialogDelete(false)}
+                  onClick={() => {
+                    setIsDialogDelete(false);
+                    setCodeConfirmation("");
+                  }}
                 >
                   Cancelar
                 </Button>
                 <Button
                   type="submit"
                   onClick={confirmDelete}
-                  disabled={codeConfirmation !== itemToDelete?.codigo_barras}
+                  disabled={
+                    codeConfirmation.trim() !==
+                    (itemToDelete?.clave_ssa || "").trim()
+                  }
                   className="bg-red-600 hover:bg-red-700 text-white font-bold"
                 >
                   Eliminar Medicamento

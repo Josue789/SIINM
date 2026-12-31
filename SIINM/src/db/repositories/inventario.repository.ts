@@ -33,6 +33,28 @@ export const inventarioRepository = {
   },
 
   /**
+   * Busca un registro de inventario local por su código de barras.
+   */
+  async findByBarcode(codigoBarras: string, idClinica?: number): Promise<InventarioItem | undefined> {
+    const normalized = codigoBarras.trim().toLowerCase()
+    if (!normalized) return undefined
+
+    const items = await db.inventario.toArray()
+    const clinicMatch = idClinica
+      ? items.find(
+          (item) =>
+            Number(item.id_clinica) === Number(idClinica) &&
+            String(item.codigo_barras || '').trim().toLowerCase() === normalized
+        )
+      : undefined
+    if (clinicMatch) return clinicMatch
+
+    return items.find(
+      (item) => String(item.codigo_barras || '').trim().toLowerCase() === normalized
+    )
+  },
+
+  /**
    * Limpia y desduplica registros en Dexie (db.inventario).
    * Si existen registros con la misma clínica, medicamento y lote:
    * Conserva el que tenga ID numérico remoto (proveniente de Supabase),
@@ -103,6 +125,7 @@ export const inventarioRepository = {
 
     for (const entry of entries) {
       const loteTrimmed = entry.lote.trim()
+      const barcodeTrimmed = (entry.codigo_barras || '').trim()
       const stockNum = Number(entry.stock) || 0
       const medIdParsed = !isNaN(Number(entry.id_medicamento))
         ? Number(entry.id_medicamento)
@@ -129,6 +152,7 @@ export const inventarioRepository = {
           stock: updatedStock,
           update_date: now,
           fecha_caducidad: entry.fecha_caducidad || existingLocal.fecha_caducidad,
+          codigo_barras: barcodeTrimmed || existingLocal.codigo_barras || '',
         })
       } else {
         const newLocalItem: InventarioItem = {
@@ -141,7 +165,7 @@ export const inventarioRepository = {
           update_date: now,
           medicamento: entry.medicamento,
           clave_ssa: entry.clave_ssa,
-          codigo_barras: entry.codigo_barras,
+          codigo_barras: barcodeTrimmed,
           presentacion: entry.presentacion,
         }
         await db.inventario.put(newLocalItem)
@@ -176,6 +200,7 @@ export const inventarioRepository = {
         stock: stockNum,
         fecha_caducidad: entry.fecha_caducidad,
         update_date: now,
+        codigo_barras: barcodeTrimmed,
       }
 
       await syncQueueRepository.enqueue('Inventario', 'insert', localRecordId, payload)
@@ -224,6 +249,7 @@ export const inventarioRepository = {
           .eq('lote', item.lote)
           .maybeSingle()
 
+        const barcodeTrimmed = (item.codigo_barras || '').trim()
         if (!existing) {
           const payload = {
             id_clinica: Number(item.id_clinica),
@@ -232,6 +258,7 @@ export const inventarioRepository = {
             stock: Number(item.stock),
             fecha_caducidad: item.fecha_caducidad,
             update_date: item.update_date || new Date().toISOString(),
+            codigo_barras: barcodeTrimmed,
           }
           const { data: inserted, error } = await supabase.from('Inventario').insert(payload).select()
           if (!error && inserted && inserted[0]) {
@@ -241,19 +268,24 @@ export const inventarioRepository = {
             await db.inventario.put({
               ...item,
               id: inserted[0].id,
+              codigo_barras: (inserted[0].codigo_barras as string) || barcodeTrimmed,
             })
             uploaded++
           }
         } else {
           // Ya existe en remoto: acumular stock y reemplazar el registro local temporal
           const updatedStock = Number(existing.stock) + Number(item.stock)
+          const updateData: Record<string, unknown> = {
+            stock: updatedStock,
+            update_date: new Date().toISOString(),
+            fecha_caducidad: item.fecha_caducidad,
+          }
+          if (barcodeTrimmed) {
+            updateData.codigo_barras = barcodeTrimmed
+          }
           await supabase
             .from('Inventario')
-            .update({
-              stock: updatedStock,
-              update_date: new Date().toISOString(),
-              fecha_caducidad: item.fecha_caducidad,
-            })
+            .update(updateData)
             .eq('id', existing.id)
 
           if (item.id) {
@@ -305,7 +337,7 @@ export const inventarioRepository = {
           medicamento: med?.medicamento || '',
           clave_ssa: med?.clave_ssa || '',
           presentacion: med?.presentacion || 'Pieza',
-          codigo_barras: med?.codigo_barras || '',
+          codigo_barras: (d.codigo_barras as string) || '',
         }
       })
 

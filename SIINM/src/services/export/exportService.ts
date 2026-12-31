@@ -183,13 +183,13 @@ export async function getInventoryExportData(idClinica?: number | null): Promise
           id: item.id || dedupeKey,
           id_clinica: item.id_clinica,
           id_medicamento: item.id_medicamento || catItem?.id || '',
-          clave_ssa: item.clave_ssa || catItem?.clave_ssa || catItem?.codigo_barras || '',
+          clave_ssa: item.clave_ssa || catItem?.clave_ssa || '',
           medicamento: item.medicamento || catItem?.medicamento || catItem?.name || 'Medicamento sin nombre',
           presentacion: item.presentacion || catItem?.presentacion || 'Pieza',
           lote: item.lote || '00000',
           fecha_caducidad: item.fecha_caducidad || 'N/A',
           stock: Number(item.stock) || 0,
-          codigo_barras: item.codigo_barras || catItem?.codigo_barras || '',
+          codigo_barras: item.codigo_barras || '',
           update_date: item.update_date || new Date().toISOString(),
         }
 
@@ -220,7 +220,7 @@ export async function getInventoryExportData(idClinica?: number | null): Promise
       lote: m.batchNumber || '00000',
       fecha_caducidad: m.expirationDate || 'N/A',
       stock: Number(m.stock) || 0,
-      codigo_barras: m.codigo_barras || '',
+      codigo_barras: '',
     }))
   } catch (err) {
     console.error('Error fetching inventory for export:', err)
@@ -1106,7 +1106,7 @@ export async function importSyncPackageToSupabase(
   // 1. Obtener catálogo de medicamentos desde Supabase para resolver id_medicamento de forma confiable
   const { data: remoteCatalog, error: catError } = await supabase
     .from('catalogo_medicamentos')
-    .select('id, clave_ssa, codigo_barras, medicamento, presentacion')
+    .select('id, clave_ssa, medicamento, presentacion')
 
   if (catError) {
     throw new Error(`No se pudo conectar con Supabase para validar el catálogo: ${catError.message}`)
@@ -1114,7 +1114,6 @@ export async function importSyncPackageToSupabase(
 
   const catalogById = new Map<string, Record<string, unknown>>()
   const catalogByClave = new Map<string, Record<string, unknown>>()
-  const catalogByBarcode = new Map<string, Record<string, unknown>>()
 
   for (const c of remoteCatalog || []) {
     if (c.id !== undefined && c.id !== null) {
@@ -1122,9 +1121,6 @@ export async function importSyncPackageToSupabase(
     }
     if (c.clave_ssa) {
       catalogByClave.set(String(c.clave_ssa).trim().toLowerCase(), c)
-    }
-    if (c.codigo_barras) {
-      catalogByBarcode.set(String(c.codigo_barras).trim().toLowerCase(), c)
     }
   }
 
@@ -1145,7 +1141,7 @@ export async function importSyncPackageToSupabase(
   const clinicIds = Array.from(targetClinicsSet)
   const { data: existingRemoteItems, error: invFetchErr } = await supabase
     .from('Inventario')
-    .select('id, id_clinica, id_medicamento, lote, stock, fecha_caducidad')
+    .select('id, id_clinica, id_medicamento, lote, stock, fecha_caducidad, codigo_barras')
     .in('id_clinica', clinicIds)
 
   if (invFetchErr) {
@@ -1155,7 +1151,7 @@ export async function importSyncPackageToSupabase(
   // Mapa rápido por clave compuesta: `${id_clinica}-${id_medicamento}-${lote_lower}`
   const existingRemoteMap = new Map<
     string,
-    { id: number | string; stock: number; fecha_caducidad: string }
+    { id: number | string; stock: number; fecha_caducidad: string; codigo_barras: string }
   >()
   for (const rem of existingRemoteItems || []) {
     const key = `${Number(rem.id_clinica)}-${String(rem.id_medicamento).trim().toLowerCase()}-${String(
@@ -1167,6 +1163,7 @@ export async function importSyncPackageToSupabase(
       id: rem.id,
       stock: Number(rem.stock) || 0,
       fecha_caducidad: String(rem.fecha_caducidad || 'N/A'),
+      codigo_barras: String(rem.codigo_barras || ''),
     })
   }
 
@@ -1192,12 +1189,10 @@ export async function importSyncPackageToSupabase(
     // Resolver id_medicamento contra el catálogo de Supabase
     const rawMedId = String(item.id_medicamento ?? '').trim().toLowerCase()
     const rawClave = String(item.clave_ssa || '').trim().toLowerCase()
-    const rawBarcode = String(item.codigo_barras || '').trim().toLowerCase()
 
     const matchedCat =
       (rawMedId ? catalogById.get(rawMedId) : undefined) ||
-      (rawClave ? catalogByClave.get(rawClave) : undefined) ||
-      (rawBarcode ? catalogByBarcode.get(rawBarcode) : undefined)
+      (rawClave ? catalogByClave.get(rawClave) : undefined)
 
     const resolvedMedId = matchedCat?.id ?? item.id_medicamento
     if (
@@ -1221,6 +1216,8 @@ export async function importSyncPackageToSupabase(
 
     const existingRemote = existingRemoteMap.get(lookupKey)
 
+    const barcodeClean = String(item.codigo_barras || '').trim()
+
     try {
       if (existingRemote) {
         const finalStock =
@@ -1228,10 +1225,14 @@ export async function importSyncPackageToSupabase(
             ? Math.max(0, Number(existingRemote.stock) + Number(item.stock))
             : Math.max(0, Number(item.stock))
 
-        const updatePayload = {
+        const resolvedBarcode = barcodeClean || existingRemote.codigo_barras || ''
+        const updatePayload: Record<string, unknown> = {
           stock: finalStock,
           fecha_caducidad: item.fecha_caducidad || existingRemote.fecha_caducidad || 'N/A',
           update_date: nowIso,
+        }
+        if (barcodeClean) {
+          updatePayload.codigo_barras = barcodeClean
         }
 
         const { error: updErr } = await supabase
@@ -1244,10 +1245,12 @@ export async function importSyncPackageToSupabase(
           errors.push(`Error actualizando lote ${loteClean} (${item.medicamento}): ${updErr.message}`)
         } else {
           updated++
+          const updatedFecha = String(updatePayload.fecha_caducidad)
           existingRemoteMap.set(lookupKey, {
             id: existingRemote.id,
             stock: finalStock,
-            fecha_caducidad: updatePayload.fecha_caducidad,
+            fecha_caducidad: updatedFecha,
+            codigo_barras: resolvedBarcode,
           })
 
           await db.inventario.put({
@@ -1256,12 +1259,12 @@ export async function importSyncPackageToSupabase(
             id_medicamento: medIdParsed,
             lote: loteClean,
             stock: finalStock,
-            fecha_caducidad: updatePayload.fecha_caducidad,
+            fecha_caducidad: updatedFecha,
             update_date: nowIso,
             medicamento: (matchedCat?.medicamento as string) || item.medicamento,
             clave_ssa: (matchedCat?.clave_ssa as string) || item.clave_ssa,
             presentacion: (matchedCat?.presentacion as string) || item.presentacion,
-            codigo_barras: (matchedCat?.codigo_barras as string) || item.codigo_barras,
+            codigo_barras: resolvedBarcode,
           })
 
           const deltaStock =
@@ -1285,6 +1288,7 @@ export async function importSyncPackageToSupabase(
           stock: Math.max(0, Number(item.stock)),
           fecha_caducidad: item.fecha_caducidad || 'N/A',
           update_date: nowIso,
+          codigo_barras: barcodeClean,
         }
 
         const { data: insertedRows, error: insErr } = await supabase
@@ -1299,10 +1303,12 @@ export async function importSyncPackageToSupabase(
           inserted++
           const newRemoteId = insertedRows?.[0]?.id
           if (newRemoteId !== undefined) {
+            const insertedBarcode = (insertedRows?.[0]?.codigo_barras as string) || barcodeClean
             existingRemoteMap.set(lookupKey, {
               id: newRemoteId,
               stock: insertPayload.stock,
               fecha_caducidad: insertPayload.fecha_caducidad,
+              codigo_barras: insertedBarcode,
             })
 
             await db.inventario.put({
@@ -1316,7 +1322,7 @@ export async function importSyncPackageToSupabase(
               medicamento: (matchedCat?.medicamento as string) || item.medicamento,
               clave_ssa: (matchedCat?.clave_ssa as string) || item.clave_ssa,
               presentacion: (matchedCat?.presentacion as string) || item.presentacion,
-              codigo_barras: (matchedCat?.codigo_barras as string) || item.codigo_barras,
+              codigo_barras: insertedBarcode,
             })
 
             await bitacoraRepository.recordMovement({

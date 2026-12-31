@@ -1,7 +1,6 @@
 // Entidades reales de la Base de Datos (Supabase)
 export interface CatalogoMedicamento {
   id: string
-  codigo_barras: string
   clave_ssa: string
   medicamento: string
   presentacion: string
@@ -69,7 +68,6 @@ export interface Medicine {
   updatedAt: string
   isLocalOnly?: boolean
   // Columnas directas de catalogo_medicamentos
-  codigo_barras?: string
   clave_ssa?: string
   medicamento?: string
   presentacion?: string

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
   Building2,
@@ -166,51 +166,55 @@ export const SupervisionPage: React.FC = () => {
     return clinicMatch && (Number(item.stock) || 0) <= 0;
   }).length;
 
-  const filteredData = inventarios
-    .filter((item) => {
-      const medName = (item.medicamento || "").toLowerCase();
-      const ssaCode = (item.clave_ssa || "").toLowerCase();
-      const batchNum = (item.lote || "").toLowerCase();
-      const query = search.trim().toLowerCase();
+  const filteredData = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return inventarios
+      .filter((item) => {
+        const medName = (item.medicamento || "").toLowerCase();
+        const ssaCode = (item.clave_ssa || "").toLowerCase();
+        const batchNum = (item.lote || "").toLowerCase();
+        const barcode = (item.codigo_barras || "").toLowerCase();
 
-      const searchMatch =
-        !query ||
-        medName.includes(query) ||
-        ssaCode.includes(query) ||
-        batchNum.includes(query);
+        const searchMatch =
+          !query ||
+          medName.includes(query) ||
+          ssaCode.includes(query) ||
+          batchNum.includes(query) ||
+          barcode.includes(query);
 
-      const clinicMatch =
-        selectedClinic === 0 ||
-        Number(item.id_clinica) === Number(selectedClinic);
+        const clinicMatch =
+          selectedClinic === 0 ||
+          Number(item.id_clinica) === Number(selectedClinic);
 
-      if (!searchMatch || !clinicMatch) return false;
+        if (!searchMatch || !clinicMatch) return false;
 
-      const stockNum = Number(item.stock) || 0;
-      if (filterMode === "agotados") {
-        return stockNum <= 0;
-      }
+        const stockNum = Number(item.stock) || 0;
+        if (filterMode === "agotados") {
+          return stockNum <= 0;
+        }
 
-      // En las vistas activas (Todos / FEFO) ocultar lotes agotados en 0
-      if (stockNum <= 0) return false;
+        // En las vistas activas (Todos / FEFO) ocultar lotes agotados en 0
+        if (stockNum <= 0) return false;
 
-      if (filterMode !== "todos") {
-        const category = getExpiryFilterCategory(
-          item.fecha_caducidad,
-          currentTimestamp,
-        );
-        return category === filterMode;
-      }
+        if (filterMode !== "todos") {
+          const category = getExpiryFilterCategory(
+            item.fecha_caducidad,
+            currentTimestamp,
+          );
+          return category === filterMode;
+        }
 
-      return true;
-    })
-    .sort((a, b) => {
-      // Ordenamiento FEFO (First Expired, First Out)
-      const timeA =
-        parseExpirationDate(a.fecha_caducidad) ?? Number.MAX_SAFE_INTEGER;
-      const timeB =
-        parseExpirationDate(b.fecha_caducidad) ?? Number.MAX_SAFE_INTEGER;
-      return timeA - timeB;
-    });
+        return true;
+      })
+      .sort((a, b) => {
+        // Ordenamiento FEFO (First Expired, First Out)
+        const timeA =
+          parseExpirationDate(a.fecha_caducidad) ?? Number.MAX_SAFE_INTEGER;
+        const timeB =
+          parseExpirationDate(b.fecha_caducidad) ?? Number.MAX_SAFE_INTEGER;
+        return timeA - timeB;
+      });
+  }, [inventarios, search, selectedClinic, filterMode, currentTimestamp]);
 
   // Paginación con @tanstack/react-table (useTable)
   const { table, paginatedData: paginatedData } = usePaginatedTable(
@@ -323,7 +327,7 @@ export const SupervisionPage: React.FC = () => {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar medicamento, clave o lote..."
+              placeholder="Buscar medicamento, clave, lote o código..."
               className="pr-9 h-9 text-xs"
             />
             <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -437,7 +441,12 @@ export const SupervisionPage: React.FC = () => {
                       {item.medicamento}
                     </TableCell>
                     <TableCell className="font-mono text-slate-600">
-                      {item.lote}
+                      <div>{item.lote}</div>
+                      {item.codigo_barras && (
+                        <span className="text-[10px] text-slate-400 font-normal block">
+                          CB: {item.codigo_barras}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="font-bold">
                       <Badge

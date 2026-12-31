@@ -67,7 +67,6 @@ export const SupplyEntryPage: React.FC = () => {
   const [quantityPerPiece, setQuantityPerPiece] = useState("1");
   const [expiryDate, setExpiryDate] = useState("");
   const [lotNumber, setLotNumber] = useState("");
-  const [searchByData, setSearchByData] = useState(false);
 
   const [incomingItems, setIncomingItems] = useState<IncomingItem[]>([]);
   const [clinicas, setClinicas] = useState<Clinica[]>([]);
@@ -185,7 +184,6 @@ export const SupplyEntryPage: React.FC = () => {
     // Buscar ID en el catálogo maestro
     const matchedMedicine = catalogItems.find(
       (item) =>
-        (barcode && item.codigo_barras === barcode) ||
         (ssa && item.clave_ssa === ssa) ||
         (medicineName &&
           item.medicamento.toLowerCase() === medicineName.toLowerCase()),
@@ -218,19 +216,39 @@ export const SupplyEntryPage: React.FC = () => {
     setIncomingItems((prev) => prev.filter((i) => i.id !== id));
   };
 
-  // Busca en catalogo_maestro si existe el medicamento por código de barras
-  const searchMedication = (code: string) => {
-    if (!code) return;
+  // Busca en Inventario si el código de barras ya estuvo registrado para autocompletar el medicamento
+  const searchMedication = async (code: string) => {
+    const trimmedCode = code.trim();
+    if (!trimmedCode) return;
 
-    const medicine = catalogItems.find((item) => item.codigo_barras === code);
+    const targetClinicaId = user?.clinicaId ?? selectedClinicaId ?? undefined;
+    const existingInventory = await inventarioRepository.findByBarcode(
+      trimmedCode,
+      targetClinicaId,
+    );
 
-    if (medicine) {
-      setMedicineName(medicine.medicamento);
-      setSsa(medicine.clave_ssa);
-      setQuantityPerPiece((medicine.cantidadPorPieza || 1).toString());
-    } else {
-      toast.error("No se encontró el medicamento con ese código de barras");
+    if (existingInventory) {
+      const medicine = catalogItems.find(
+        (item) =>
+          String(item.id) === String(existingInventory.id_medicamento) ||
+          (existingInventory.clave_ssa &&
+            item.clave_ssa === existingInventory.clave_ssa),
+      );
+
+      if (medicine) {
+        setMedicineName(medicine.medicamento);
+        setSsa(medicine.clave_ssa);
+        setQuantityPerPiece((medicine.cantidadPorPieza || 1).toString());
+        toast.success(
+          `Medicamento identificado: ${medicine.medicamento}`,
+        );
+        return;
+      }
     }
+
+    toast.info(
+      "Código de barras no registrado previamente. Selecciona el medicamento del catálogo para asociarlo a esta entrada.",
+    );
   };
 
   // Confirmar y guardar concentrado en Inventario local (Dexie) y remoto (Supabase)
@@ -308,93 +326,80 @@ export const SupplyEntryPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Código de Barras
+              Código de Barras (del insumo/lote)
             </label>
-            <Input
-              disabled={searchByData}
-              type="text"
-              value={barcode}
-              onChange={(e) => setBarcode(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  searchMedication(barcode);
-                }
-              }}
-              placeholder="Ingrese el código de barras..."
-              required
-            />
+            <div className="flex gap-2">
+              <Input
+                type="text"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    searchMedication(barcode);
+                  }
+                }}
+                placeholder="Escanea o ingresa el código de barras..."
+              />
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => searchMedication(barcode)}
+                disabled={!barcode.trim()}
+                title="Buscar en inventario previo por código de barras"
+                className="shrink-0 gap-1.5"
+              >
+                <Search className="w-4 h-4" />
+                <span className="hidden sm:inline">Buscar</span>
+              </Button>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1">
+              Si el código ya existe en inventario se autocompletará el medicamento; si es nuevo, selecciónalo abajo.
+            </p>
           </div>
-          <div className="pt-5">
-            <Button
-              variant={"secondary"}
-              type="button"
-              onClick={() => {
-                setSearchByData(!searchByData);
-                if (searchByData) {
-                  setMedicineName("");
-                  setSsa("");
-                  setQuantityPerPiece("1");
-                  setExpiryDate("");
-                  setLotNumber("");
-                  setBarcode("");
-                }
-              }}
-              className="w-full h-10"
-            >
-              <Search className="w-4 h-4" />
-              <span>
-                {searchByData
-                  ? "Buscar por código de barras"
-                  : "Buscar por datos"}
-              </span>
-            </Button>
-          </div>
-        </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                Nombre del Medicamento
+              </label>
+              <Select
+                value={medicineName}
+                onValueChange={(value) => {
+                  const medicine = catalogItems.find(
+                    (item) => item.medicamento === value,
+                  );
+                  if (medicine) {
+                    setMedicineName(medicine.medicamento);
+                    setSsa(medicine.clave_ssa);
+                  }
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Selecciona un medicamento" />
+                </SelectTrigger>
+                <SelectContent>
+                  {catalogItems.map((item) => (
+                    <SelectItem key={item.id} value={item.medicamento}>
+                      {item.medicamento}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Nombre del Medicamento
-            </label>
-            <Select
-              value={medicineName}
-              onValueChange={(value) => {
-                const medicine = catalogItems.find(
-                  (item) => item.medicamento === value,
-                );
-                if (medicine) {
-                  setMedicineName(medicine.medicamento);
-                  setSsa(medicine.clave_ssa);
-                  setBarcode(medicine.codigo_barras);
-                }
-              }}
-              disabled={!searchByData}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Selecciona un medicamento" />
-              </SelectTrigger>
-              <SelectContent>
-                {catalogItems.map((item) => (
-                  <SelectItem key={item.id} value={item.medicamento}>
-                    {item.medicamento}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              SSA
-            </label>
-            <Input
-              readOnly
-              disabled
-              type="text"
-              value={ssa}
-              onChange={(e) => setSsa(e.target.value)}
-              placeholder="010.000.0000.00"
-            />
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                SSA
+              </label>
+              <Input
+                readOnly
+                disabled
+                type="text"
+                value={ssa}
+                onChange={(e) => setSsa(e.target.value)}
+                placeholder="010.000.0000.00"
+              />
+            </div>
           </div>
         </div>
 
@@ -490,6 +495,17 @@ export const SupplyEntryPage: React.FC = () => {
                           {item.ssa}
                         </strong>
                       </span>
+                      {item.barcode && (
+                        <>
+                          <span>•</span>
+                          <span>
+                            CÓD. BARRAS:{" "}
+                            <strong className="text-slate-700 font-mono">
+                              {item.barcode}
+                            </strong>
+                          </span>
+                        </>
+                      )}
                       <span>•</span>
                       <span>
                         CANTIDAD:{" "}
@@ -670,6 +686,9 @@ export const SupplyEntryPage: React.FC = () => {
                         Clave SSA
                       </TableHead>
                       <TableHead className="text-[11px] font-bold text-slate-700">
+                        Cód. Barras
+                      </TableHead>
+                      <TableHead className="text-[11px] font-bold text-slate-700">
                         Lote
                       </TableHead>
                       <TableHead className="text-[11px] font-bold text-slate-700">
@@ -691,6 +710,9 @@ export const SupplyEntryPage: React.FC = () => {
                         </TableCell>
                         <TableCell className="font-mono text-slate-500 text-[11px]">
                           {item.ssa}
+                        </TableCell>
+                        <TableCell className="font-mono text-slate-500 text-[11px]">
+                          {item.barcode || "—"}
                         </TableCell>
                         <TableCell className="font-mono font-bold text-slate-700">
                           {item.lote}

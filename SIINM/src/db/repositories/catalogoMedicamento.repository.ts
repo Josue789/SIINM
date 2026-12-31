@@ -19,7 +19,6 @@ export const catalogoMedicamentoRepository = {
 
       return {
         id: String(item.id || uuidv4()),
-        codigo_barras: item.codigo_barras || item.barcode || '',
         clave_ssa: claveSsa,
         medicamento: medName,
         presentacion: item.presentacion || item.dosageForm || 'Pieza',
@@ -67,19 +66,20 @@ export const catalogoMedicamentoRepository = {
    */
   async create(data: Omit<CatalogoMedicamento, 'id'> & { id?: string }): Promise<CatalogoMedicamento> {
     
-    // Evitar dupliciad de codigo de barras y/o clave ssa
+    // Evitar duplicidad de clave SSA
     const existingMedicine = await this.getAll()
-    const existingMedicineWithSameBarcode = existingMedicine.find(item => item.codigo_barras === data.codigo_barras)
-    const existingMedicineWithSameSsa = existingMedicine.find(item => item.clave_ssa === data.clave_ssa)
-    if (existingMedicineWithSameBarcode || existingMedicineWithSameSsa) {
-      throw new Error('Clave ssa y/o codigo de barras duplicado')
+    const normalizedSsa = data.clave_ssa.trim().toLowerCase()
+    const existingMedicineWithSameSsa = existingMedicine.find(
+      (item) => item.clave_ssa.trim().toLowerCase() === normalizedSsa
+    )
+    if (existingMedicineWithSameSsa) {
+      throw new Error('Clave SSA duplicada')
     }
 
     // Procesa y agregar el medicamento a la bd local
     const isActivo = data.activo !== undefined ? data.activo : true
     const newMedicine: CatalogoMedicamento = {
       id: data.id || uuidv4(),
-      codigo_barras: data.codigo_barras || '',
       clave_ssa: data.clave_ssa,
       medicamento: data.medicamento,
       presentacion: data.presentacion,
@@ -96,7 +96,6 @@ export const catalogoMedicamentoRepository = {
 
     // 2. Encolar para sincronización con Supabase (columnas de catalogo_medicamentos)
     const payloadForSupabase: Record<string, unknown> = {
-      codigo_barras: newMedicine.codigo_barras,
       clave_ssa: newMedicine.clave_ssa,
       medicamento: newMedicine.medicamento,
       presentacion: newMedicine.presentacion,
@@ -119,7 +118,6 @@ export const catalogoMedicamentoRepository = {
     const existing = await this.getById(id)
     const updated: CatalogoMedicamento = {
       id,
-      codigo_barras: updates.codigo_barras ?? existing?.codigo_barras ?? '',
       clave_ssa: updates.clave_ssa ?? existing?.clave_ssa ?? '',
       medicamento: updates.medicamento ?? existing?.medicamento ?? '',
       presentacion: updates.presentacion ?? existing?.presentacion ?? '',
@@ -133,7 +131,6 @@ export const catalogoMedicamentoRepository = {
     await db.medicines.put(updated as any)
 
     const payloadForSupabase: Record<string, unknown> = {}
-    if (updates.codigo_barras !== undefined) payloadForSupabase.codigo_barras = updates.codigo_barras
     if (updates.clave_ssa !== undefined) payloadForSupabase.clave_ssa = updates.clave_ssa
     if (updates.medicamento !== undefined) payloadForSupabase.medicamento = updates.medicamento
     if (updates.presentacion !== undefined) payloadForSupabase.presentacion = updates.presentacion

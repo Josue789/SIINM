@@ -40,6 +40,13 @@ export class SIINMDatabase extends Dexie {
     this.version(4).stores({
       bitacora: 'id, id_clinica, id_inventario, tipo_movimiento, folio_receta, fecha_hora',
     })
+
+    this.version(5).stores({
+      medicines: 'id, clave_ssa, medicamento, presentacion, activo',
+      catalogo_medicamentos: 'id, clave_ssa, medicamento, presentacion, activo',
+      inventario:
+        '++id, id_clinica, id_medicamento, lote, stock, fecha_caducidad, update_date, codigo_barras',
+    })
   }
 }
 
